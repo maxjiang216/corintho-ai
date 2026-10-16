@@ -260,26 +260,28 @@ class AlphaBeta {
     int32_t cls[kNumMoves];
     const int32_t side = static_cast<int32_t>(rest & 1);
     uint64_t key[kNumMoves];
-    if (!keys_order_) {
-      // Rules, tactics first: the table's move; a line the opponent
-      // cannot break wins at once; the killers; moves that make a line,
-      // fewest opponent replies first; quiet moves as generated (stacks
-      // moved, then bases, columns, capitals placed). No scores, no sort.
-      // History and the type rank were worth ~2% of nodes and cost more
-      // than that in time.
+    // The rules ordering, in two stages: stage 1 (the table's move and the
+    // killers) is searched first, and the other moves are scanned
+    // (scanRest) only if it does not cut off: most nodes cut off on the
+    // first move tried, so most never scan (AB_STAGE=0: scan before
+    // searching, the order of entry 26's first rules ordering)
+    bool scanned = keys_order_;
+    MoveMask taken;  // moves already in the list
+    // Rules, tactics first: a line the opponent cannot break wins at once
+    // (returns true); moves that make a line, fewest opponent replies
+    // first; quiet moves as generated (stacks moved, then bases, columns,
+    // capitals placed). No scores, no sort. History and the type rank were
+    // worth ~2% of nodes and cost more than that in time.
+    auto scanRest = [&]() {
       PROF_START(t_order);
       int32_t line_moves[kNumMoves], line_replies[kNumMoves], nl = 0;
       int32_t quiet_moves[kNumMoves], nq = 0;
-      MoveMask quiet_mask;
-      const uint64_t words[2] = {legal.lo, legal.hi};
+      const uint64_t words[2] = {legal.lo & ~taken.lo, legal.hi & ~taken.hi};
       for (int32_t w = 0; w < 2; ++w) {
         for (uint64_t bits = words[w]; bits != 0; bits &= bits - 1) {
           const int32_t m = __builtin_ctzll(bits) + 64 * w;
-          if (m == tt_move)
-            continue;
           if (!Game::boardHasLine(childBoard(board, m))) {
             quiet_moves[nq++] = m;
-            quiet_mask.set(m);
             continue;
           }
           Game child = game;
@@ -290,7 +292,7 @@ class AlphaBeta {
           const int32_t r = replies.count();
           PROF_ADD(6, t_replies);
           if (r == 0)  // the opponent is stuck with a line: a win
-            return kMate - 0.01F * static_cast<float>(ply + 1);
+            return true;
           int32_t j = nl++;  // insertion, stable
           for (; j > 0 && line_replies[j - 1] > r; --j) {
             line_moves[j] = line_moves[j - 1];
@@ -300,31 +302,41 @@ class AlphaBeta {
           line_replies[j] = r;
         }
       }
-      if (tt_move >= 0 && legal.test(tt_move)) {
-        moves[n] = tt_move;
-        cls[n++] = 3;
-      }
-      if (killers_mode_ != 0 && ply < kMaxPly) {
-        for (int32_t k = 0; k < 2; ++k) {
-          const int32_t m = killers_[ply][k];
-          if (m >= 0 && quiet_mask.test(m)) {
-            moves[n] = m;
-            cls[n++] = 2;
-            quiet_mask.reset(m);
-          }
-        }
-      }
       for (int32_t i = 0; i < nl; ++i) {
         moves[n] = line_moves[i];
         cls[n++] = 2;
       }
       for (int32_t i = 0; i < nq; ++i) {
-        if (quiet_mask.test(quiet_moves[i])) {
-          moves[n] = quiet_moves[i];
-          cls[n++] = 1;
-        }
+        moves[n] = quiet_moves[i];
+        cls[n++] = 1;
       }
       PROF_ADD(2, t_order);
+      return false;
+    };
+    if (!keys_order_) {
+      // Stage 1: the table's move, then the killers that are legal and
+      // quiet here
+      if (tt_move >= 0 && legal.test(tt_move)) {
+        moves[n] = tt_move;
+        cls[n++] = 3;
+        taken.set(tt_move);
+      }
+      if (killers_mode_ != 0 && ply < kMaxPly) {
+        for (int32_t k = 0; k < 2; ++k) {
+          const int32_t m = killers_[ply][k];
+          if (m >= 0 && legal.test(m) && !taken.test(m) &&
+              !Game::boardHasLine(childBoard(board, m))) {
+            moves[n] = m;
+            cls[n++] = 2;
+            taken.set(m);
+          }
+        }
+      }
+      if (!stage_ || n == 0) {
+        scanned = true;
+        if (scanRest())
+          return kMate - 0.01F * static_cast<float>(ply + 1);
+      }
     } else {
     // AB_ORDER=keys, the earlier ordering by scores: the table's move; moves
     // that make a line, fewest opponent replies first (none: an immediate
@@ -414,7 +426,7 @@ class AlphaBeta {
 #endif
     const float alpha0 = alpha;
     float best = -kInf;
-    int32_t best_move = moves[0];
+    int32_t best_move = moves[0];  // n >= 1: stage 1 or the scan
     // This node's accumulator, for its children
     alignas(32) SmallNet::Acc acc[2 * SmallNet::kMaxHidden];
     PROF_START(t_acc);
@@ -422,7 +434,17 @@ class AlphaBeta {
       net_.updateAccumulators(from_acc, from_board, from_rest, board, rest,
                               acc);
     PROF_ADD(8, t_acc);
-    for (int32_t i = 0; i < n; ++i) {
+    for (int32_t i = 0;; ++i) {
+      if (i == n) {
+        if (scanned)
+          break;
+        // Stage 1 did not cut off: the rest of the moves
+        scanned = true;
+        if (scanRest())
+          return kMate - 0.01F * static_cast<float>(ply + 1);
+        if (i == n)
+          break;
+      }
       // Pick the best remaining move only when it is needed: a cutoff
       // usually comes after one or two moves, so sorting all of them
       // first was mostly wasted (selection, stable as std::stable_sort)
@@ -533,6 +555,8 @@ class AlphaBeta {
   /// AB_SOLVER_ORDER
   bool keys_order_{getenv("AB_ORDER") != nullptr &&
                    std::strcmp(getenv("AB_ORDER"), "keys") == 0};
+  /// The rules ordering's two stages (AB_STAGE=0: one, scan first)
+  bool stage_{getenv("AB_STAGE") == nullptr || atoi(getenv("AB_STAGE")) != 0};
   /// Killers' place in the order (see search): 2 by default, 0 off (the
   /// rules ordering puts any nonzero mode above the line-making moves)
   int32_t killers_mode_{getenv("AB_KILLERS") ? atoi(getenv("AB_KILLERS"))

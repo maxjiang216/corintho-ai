@@ -335,7 +335,7 @@ class SmallNet {
     float h2[32];
     for (int32_t k = 0; k < 32; ++k)
       h2[k] = static_cast<float>(out[k]) + b2q_[k];
-    return output(h2, 1.0F / (127.0F * w2_scale_));
+    return output(h2, w2_inverse_);
   }
 
   /// sum + (four uint8 x int8 products added per int32 lane): vpdpbusd
@@ -353,11 +353,30 @@ class SmallNet {
 #endif
   }
 
-  /// Layer 3, before the tanh
+  /// Layer 3, before the tanh: b3 + sum of clamp(h2 x scale, 0, 1) x w3,
+  /// one fused multiply-add at a time in order. The clamps are vector
+  /// max/min with std::max/std::min's operand order (the same values, signs
+  /// of zero included); terms with a zero factor leave the sum unchanged, so
+  /// only the nonzero ones are added (a bit mask, no branch per term; the
+  /// compiler had branched on every clamp)
   float output(const float *h2, float scale) const {
+    alignas(32) float c[32];
+    uint32_t nonzero = 0;
+    const __m256 s = _mm256_set1_ps(scale), zero = _mm256_setzero_ps(),
+                 one = _mm256_set1_ps(1.0F);
+    for (int32_t r = 0; r < 4; ++r) {
+      __m256 x = _mm256_mul_ps(_mm256_loadu_ps(h2 + 8 * r), s);
+      x = _mm256_min_ps(one, _mm256_max_ps(zero, x));
+      _mm256_store_ps(c + 8 * r, x);
+      nonzero |= static_cast<uint32_t>(_mm256_movemask_ps(
+                     _mm256_cmp_ps(x, zero, _CMP_NEQ_UQ)))
+                 << (8 * r);
+    }
     float out = b3_;
-    for (int32_t k = 0; k < 32; ++k)
-      out += std::min(std::max(h2[k] * scale, 0.0F), 1.0F) * w3_[k];
+    for (; nonzero != 0; nonzero &= nonzero - 1) {
+      const int32_t k = __builtin_ctz(nonzero);
+      out = std::fma(c[k], w3_[k], out);
+    }
     return out;
   }
 
@@ -397,6 +416,7 @@ class SmallNet {
                   -127, 127));
     for (int32_t k = 0; k < 32; ++k)
       b2q_[k] = b2_[k] * 127.0F * w2_scale_;
+    w2_inverse_ = 1.0F / (127.0F * w2_scale_);
   }
 
   int32_t h_{0};
@@ -408,6 +428,7 @@ class SmallNet {
   std::vector<int8_t> w2q_;
   float b2q_[32]{};
   float w2_scale_{1};
+  float w2_inverse_{1};  // 1 / (127 x w2_scale_), layer 2's output scale
 };
 
 #endif

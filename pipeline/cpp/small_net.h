@@ -8,8 +8,8 @@
 // int8: layer 1 accumulates int32 (weights x 254, i.e. activations scaled
 // 127 with 3 fractional bits), clipped to [0, 127] as uint8. Layer 2 is
 // uint8 x int8 -> int32 with AVX-VNNI (vpdpbusd; AVX2 elsewhere, exact), the weights laid out
-// [H/4][32][4] so that 4 activations at a time update all 32 outputs and
-// groups of 4 zero activations are skipped. Layer 3 (32 -> 1) is float.
+// [H/4][32][4] so that 4 activations at a time update all 32 outputs.
+// Layer 3 (32 -> 1) is float.
 #ifndef PIPELINE_SMALL_NET_H
 #define PIPELINE_SMALL_NET_H
 
@@ -22,6 +22,21 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
+
+/// kNonzero[bits]: the positions of the set bits of an 8-bit mask, in order
+/// (the rest 0)
+struct SmallNetNonzeroTable {
+  alignas(16) uint16_t idx[256][8];
+  constexpr SmallNetNonzeroTable() : idx{} {
+    for (int32_t b = 0; b < 256; ++b) {
+      int32_t k = 0;
+      for (int32_t j = 0; j < 8; ++j)
+        if ((b >> j) & 1)
+          idx[b][k++] = static_cast<uint16_t>(j);
+    }
+  }
+};
+inline constexpr SmallNetNonzeroTable kSmallNetNonzero{};
 
 class SmallNet {
  public:
@@ -260,23 +275,63 @@ class SmallNet {
     return fromActivations(act_buf);
   }
 
-  /// Layers 2 and 3 from layer 1's clipped activations (uint8, 0-127)
+  /// Layers 2 and 3 from layer 1's clipped activations (uint8, 0-127).
+  /// Most groups of 4 activations are all zero (61% at search leaves), so
+  /// only the nonzero ones are multiplied: their indices come from a
+  /// compare and a table lookup, 8 groups at a time, with no branch on the
+  /// data (a branch per group mispredicted). Three sets of the 4
+  /// accumulators take the groups in turn, so three vpdpbusd chains are in
+  /// flight (one set waited on each instruction's latency). The integer
+  /// sums are the same in any order.
   float fromActivations(const uint8_t *act_buf) const {
-    __m256i sum[4] = {_mm256_setzero_si256(), _mm256_setzero_si256(),
-                      _mm256_setzero_si256(), _mm256_setzero_si256()};
+    const int32_t n = h_ / 4;
+    alignas(32) uint16_t nz[kMaxHidden / 4 + 8];
+    int32_t count = 0;
+    for (int32_t g = 0; g < n; g += 8) {
+      const __m256i v = _mm256_load_si256(
+          reinterpret_cast<const __m256i *>(act_buf + 4 * g));
+      const uint32_t bits =
+          ~static_cast<uint32_t>(_mm256_movemask_ps(_mm256_castsi256_ps(
+              _mm256_cmpeq_epi32(v, _mm256_setzero_si256())))) &
+          0xFF;
+      const __m128i idx = _mm_add_epi16(
+          _mm_load_si128(reinterpret_cast<const __m128i *>(kSmallNetNonzero.idx[bits])),
+          _mm_set1_epi16(static_cast<int16_t>(g)));
+      _mm_storeu_si128(reinterpret_cast<__m128i *>(nz + count), idx);
+      count += __builtin_popcount(bits);
+    }
+    constexpr int32_t kSets = 3;
+    __m256i sum[kSets][4];
+    for (int32_t s = 0; s < kSets; ++s)
+      for (int32_t r = 0; r < 4; ++r)
+        sum[s][r] = _mm256_setzero_si256();
     const uint32_t *groups = reinterpret_cast<const uint32_t *>(act_buf);
-    for (int32_t g = 0; g < h_ / 4; ++g) {
-      if (groups[g] == 0)
-        continue;  // four zero activations
+    int32_t i = 0;
+    for (; i + kSets <= count; i += kSets) {
+      for (int32_t s = 0; s < kSets; ++s) {
+        const int32_t g = nz[i + s];
+        const __m256i in = _mm256_set1_epi32(static_cast<int32_t>(groups[g]));
+        const __m256i *w =
+            reinterpret_cast<const __m256i *>(w2q_.data() + g * 128);
+        for (int32_t r = 0; r < 4; ++r)
+          sum[s][r] = dotAdd(sum[s][r], in, _mm256_loadu_si256(w + r));
+      }
+    }
+    for (; i < count; ++i) {
+      const int32_t g = nz[i];
       const __m256i in = _mm256_set1_epi32(static_cast<int32_t>(groups[g]));
       const __m256i *w =
           reinterpret_cast<const __m256i *>(w2q_.data() + g * 128);
       for (int32_t r = 0; r < 4; ++r)
-        sum[r] = dotAdd(sum[r], in, _mm256_loadu_si256(w + r));
+        sum[0][r] = dotAdd(sum[0][r], in, _mm256_loadu_si256(w + r));
     }
     alignas(32) int32_t out[32];
-    for (int32_t r = 0; r < 4; ++r)
-      _mm256_store_si256(reinterpret_cast<__m256i *>(out + 8 * r), sum[r]);
+    for (int32_t r = 0; r < 4; ++r) {
+      __m256i t = sum[0][r];
+      for (int32_t s = 1; s < kSets; ++s)
+        t = _mm256_add_epi32(t, sum[s][r]);
+      _mm256_store_si256(reinterpret_cast<__m256i *>(out + 8 * r), t);
+    }
     float h2[32];
     for (int32_t k = 0; k < 32; ++k)
       h2[k] = static_cast<float>(out[k]) + b2q_[k];

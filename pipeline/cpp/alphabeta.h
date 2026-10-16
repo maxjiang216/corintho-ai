@@ -255,14 +255,83 @@ class AlphaBeta {
     }
     PROF_ADD(9, t_tt);
     int32_t moves[kNumMoves], n = 0;
-    forEachMove(legal, [&](int32_t m) { moves[n++] = m; });
+    // Each position's ordering class: 3 the table's move, 2 a killer or a
+    // move that makes a line, 1 a quiet move (the only ones LMR reduces)
+    int32_t cls[kNumMoves];
     const int32_t side = static_cast<int32_t>(rest & 1);
-    // Order (the solver's, entries 08 and 10): the table's move; moves
+    uint64_t key[kNumMoves];
+    if (!keys_order_) {
+      // Rules, tactics first: the table's move; a line the opponent
+      // cannot break wins at once; the killers; moves that make a line,
+      // fewest opponent replies first; quiet moves as generated (stacks
+      // moved, then bases, columns, capitals placed). No scores, no sort.
+      // History and the type rank were worth ~2% of nodes and cost more
+      // than that in time.
+      PROF_START(t_order);
+      int32_t line_moves[kNumMoves], line_replies[kNumMoves], nl = 0;
+      int32_t quiet_moves[kNumMoves], nq = 0;
+      MoveMask quiet_mask;
+      const uint64_t words[2] = {legal.lo, legal.hi};
+      for (int32_t w = 0; w < 2; ++w) {
+        for (uint64_t bits = words[w]; bits != 0; bits &= bits - 1) {
+          const int32_t m = __builtin_ctzll(bits) + 64 * w;
+          if (m == tt_move)
+            continue;
+          if (!Game::boardHasLine(childBoard(board, m))) {
+            quiet_moves[nq++] = m;
+            quiet_mask.set(m);
+            continue;
+          }
+          Game child = game;
+          child.doMove(m);
+          PROF_START(t_replies);
+          MoveMask replies;
+          child.getLegalMoves(replies);
+          const int32_t r = replies.count();
+          PROF_ADD(6, t_replies);
+          if (r == 0)  // the opponent is stuck with a line: a win
+            return kMate - 0.01F * static_cast<float>(ply + 1);
+          int32_t j = nl++;  // insertion, stable
+          for (; j > 0 && line_replies[j - 1] > r; --j) {
+            line_moves[j] = line_moves[j - 1];
+            line_replies[j] = line_replies[j - 1];
+          }
+          line_moves[j] = m;
+          line_replies[j] = r;
+        }
+      }
+      if (tt_move >= 0 && legal.test(tt_move)) {
+        moves[n] = tt_move;
+        cls[n++] = 3;
+      }
+      if (killers_mode_ != 0 && ply < kMaxPly) {
+        for (int32_t k = 0; k < 2; ++k) {
+          const int32_t m = killers_[ply][k];
+          if (m >= 0 && quiet_mask.test(m)) {
+            moves[n] = m;
+            cls[n++] = 2;
+            quiet_mask.reset(m);
+          }
+        }
+      }
+      for (int32_t i = 0; i < nl; ++i) {
+        moves[n] = line_moves[i];
+        cls[n++] = 2;
+      }
+      for (int32_t i = 0; i < nq; ++i) {
+        if (quiet_mask.test(quiet_moves[i])) {
+          moves[n] = quiet_moves[i];
+          cls[n++] = 1;
+        }
+      }
+      PROF_ADD(2, t_order);
+    } else {
+    // AB_ORDER=keys, the earlier ordering by scores: the table's move; moves
     // that make a line, fewest opponent replies first (none: an immediate
     // win); then quiet moves: move a stack, place a base, a column, a
     // capital, each group by history. AB_ORDER_DEPTH: from this depth up,
     // by the network's value of each child instead.
-    uint64_t key[kNumMoves];
+    forEachMove(legal, [&](int32_t m) { moves[n++] = m; });
     const uint64_t parent_board = board;
     // With no line standing, one pass over the board says which moves make
     // one (Game::lineMakingMoves, worklog entry 26)
@@ -338,6 +407,7 @@ class AlphaBeta {
       key[m] = static_cast<uint64_t>(history_[side][m]);
     }
     PROF_ADD(2, t_order);
+    }
 #ifdef AB_PROFILE
     ++g_prof[5];  // interior nodes expanded
     ++g_order.expanded[std::min(std::max(depth, 0), 15)];
@@ -357,14 +427,17 @@ class AlphaBeta {
       // usually comes after one or two moves, so sorting all of them
       // first was mostly wasted (selection, stable as std::stable_sort)
       PROF_START(t_sort);
-      int32_t pick = i;
-      for (int32_t j = i + 1; j < n; ++j)
-        if (key[moves[j]] > key[moves[pick]])
-          pick = j;
-      if (pick != i) {
-        const int32_t chosen = moves[pick];
-        std::copy_backward(moves + i, moves + pick, moves + pick + 1);
-        moves[i] = chosen;
+      if (keys_order_) {
+        int32_t pick = i;
+        for (int32_t j = i + 1; j < n; ++j)
+          if (key[moves[j]] > key[moves[pick]])
+            pick = j;
+        if (pick != i) {
+          const int32_t chosen = moves[pick];
+          std::copy_backward(moves + i, moves + pick, moves + pick + 1);
+          moves[i] = chosen;
+        }
+        cls[i] = static_cast<int32_t>(key[moves[i]] >> 60);
       }
       PROF_ADD(7, t_sort);
       PROF_START(t_child);
@@ -379,7 +452,7 @@ class AlphaBeta {
       } else {
         // Late-move reductions: a late quiet move is first searched
         // shallower; only one that beats alpha gets the full depth
-        const bool quiet = (key[moves[i]] >> 60) == 1;
+        const bool quiet = cls[i] == 1;
         int32_t r = 0;
         if (lmr_ && quiet && depth >= 3 && i >= 3 && !lines)
           r = i >= 8 ? 2 : 1;
@@ -407,10 +480,11 @@ class AlphaBeta {
           ++g_order.cut[d];
           g_order.cut_first[d] += i == 0;
           g_order.tried[d] += static_cast<uint64_t>(i + 1);
-          ++g_order.by_class[d][key[moves[i]] >> 60];
+          ++g_order.by_class[d][cls[i]];
         }
 #endif
-        history_[side][moves[i]] += depth * depth;
+        if (keys_order_)
+          history_[side][moves[i]] += depth * depth;
         if (killers_mode_ != 0 && ply < kMaxPly &&
             !Game::boardHasLine(childBoard(board, moves[i])) &&
             killers_[ply][0] != moves[i]) {
@@ -454,7 +528,13 @@ class AlphaBeta {
   int32_t history_[2][kNumMoves]{};
   static constexpr int32_t kMaxPly = 64;
   int8_t killers_[kMaxPly][2];
-  /// Killers' place in the order (see search): 2 by default, 0 off
+  /// The rules ordering (default), or AB_ORDER=keys: the earlier scored
+  /// ordering, with history, the type rank and AB_ORDER_DEPTH /
+  /// AB_SOLVER_ORDER
+  bool keys_order_{getenv("AB_ORDER") != nullptr &&
+                   std::strcmp(getenv("AB_ORDER"), "keys") == 0};
+  /// Killers' place in the order (see search): 2 by default, 0 off (the
+  /// rules ordering puts any nonzero mode above the line-making moves)
   int32_t killers_mode_{getenv("AB_KILLERS") ? atoi(getenv("AB_KILLERS"))
                                              : 2};
   Clock::time_point start_;

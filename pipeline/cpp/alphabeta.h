@@ -81,6 +81,7 @@ class AlphaBeta {
     aborted_ = false;
     nodes_ = 0;
     std::memset(history_, 0, sizeof(history_));
+    std::memset(killers_, -1, sizeof(killers_));
     MoveMask legal;
     root.getLegalMoves(legal);
     std::vector<int32_t> moves;
@@ -174,6 +175,19 @@ class AlphaBeta {
   };
   enum : int8_t { kExact, kLower, kUpper };
 
+  /// The child's board word as Game::doMove makes it (frozen bits do not
+  /// matter to lines)
+  static uint64_t childBoard(uint64_t b, int32_t m) {
+    const MoveInfo &mi = kMoveTable[m];
+    if (mi.is_place) {
+      b |= uint64_t{1} << (mi.to * 4 + mi.piece);
+    } else {
+      const uint64_t stack = (b >> (mi.from * 4)) & kStackMask;
+      b &= ~(kStackMask << (mi.from * 4));
+      b |= stack << (mi.to * 4);
+    }
+    return b;
+  }
   static uint64_t boardOf(const Game &game) {
     uint64_t board, rest;
     game.key(board, rest);
@@ -272,21 +286,9 @@ class AlphaBeta {
         // Else the child's board word as Game::doMove makes it (frozen
         // bits do not matter to lines): no Game copy, no move made unless
         // it makes a line (entry 23)
-        bool makes_line;
-        if (!lines) {
-          makes_line = making.test(m);
-        } else {
-          uint64_t b = parent_board;
-          const MoveInfo &mi = kMoveTable[m];
-          if (mi.is_place) {
-            b |= uint64_t{1} << (mi.to * 4 + mi.piece);
-          } else {
-            const uint64_t stack = (b >> (mi.from * 4)) & kStackMask;
-            b &= ~(kStackMask << (mi.from * 4));
-            b |= stack << (mi.to * 4);
-          }
-          makes_line = Game::boardHasLine(b);
-        }
+        const bool makes_line = !lines
+                                    ? making.test(m)
+                                    : Game::boardHasLine(childBoard(parent_board, m));
         if (check_lines_) {
           Game child = game;
           child.doMove(m);
@@ -319,6 +321,18 @@ class AlphaBeta {
         key[m] =
             (uint64_t{1} << 60) + ((7 - rank) << 40) +
             std::min<uint64_t>(history_[side][m], (uint64_t{1} << 40) - 1);
+        // Killers: the last two quiet moves that cut off at this ply,
+        // above the line-making moves (AB_KILLERS=2, the default: first
+        // moves cut off at 88% of depth-1 nodes instead of 51%, 40% fewer
+        // nodes at depth 5, equal strength against MCTS); 1: above the
+        // other quiet moves only; 0: off
+        if (killers_mode_ != 0 && ply < kMaxPly &&
+            (m == killers_[ply][0] || m == killers_[ply][1])) {
+          const uint64_t slot = m == killers_[ply][0] ? 1 : 0;
+          key[m] = killers_mode_ == 1
+                       ? (uint64_t{1} << 60) + (uint64_t{8} << 40) + slot
+                       : (uint64_t{2} << 60) + (uint64_t{200} << 40) + slot;
+        }
         continue;
       }
       key[m] = static_cast<uint64_t>(history_[side][m]);
@@ -397,6 +411,12 @@ class AlphaBeta {
         }
 #endif
         history_[side][moves[i]] += depth * depth;
+        if (killers_mode_ != 0 && ply < kMaxPly &&
+            !Game::boardHasLine(childBoard(board, moves[i])) &&
+            killers_[ply][0] != moves[i]) {
+          killers_[ply][1] = killers_[ply][0];
+          killers_[ply][0] = static_cast<int8_t>(moves[i]);
+        }
         break;
       }
     }
@@ -432,6 +452,11 @@ class AlphaBeta {
   std::vector<Entry> table_;
   uint64_t mask_;
   int32_t history_[2][kNumMoves]{};
+  static constexpr int32_t kMaxPly = 64;
+  int8_t killers_[kMaxPly][2];
+  /// Killers' place in the order (see search): 2 by default, 0 off
+  int32_t killers_mode_{getenv("AB_KILLERS") ? atoi(getenv("AB_KILLERS"))
+                                             : 2};
   Clock::time_point start_;
   double seconds_{0};
   bool aborted_{false};

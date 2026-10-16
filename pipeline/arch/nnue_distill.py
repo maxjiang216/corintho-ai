@@ -396,24 +396,68 @@ def mix(a):
     )
 
 
+def zero_activations(w1, b1, states):
+    """Which hidden units small_net.h clips to 0 on each state (uint8 x 4
+    inputs), with its layer-1 quantization (lround(w x 254), bias x 1016)"""
+
+    def lround(x):
+        return np.sign(x) * np.floor(np.abs(x) + 0.5)
+
+    w1q = lround(w1.astype(np.float32) * np.float32(254)).astype(np.int64)
+    b1q = lround(b1.astype(np.float32) * np.float32(1016)).astype(np.int64)
+    return (states.astype(np.int64) @ w1q + b1q) >> 3 <= 0
+
+
+def group_zeros(z):
+    """A permutation of the hidden units that puts units that are zero
+    together in the same group of 4 (greedy: the unit most often zero, then
+    the 3 units most often zero with the group so far)"""
+    left = list(np.argsort(-z.mean(0), kind="stable"))
+    perm = []
+    while left:
+        group = [left.pop(0)]
+        m = z[:, group[0]].copy()
+        for _ in range(3):
+            best = int(np.argmax(z[m][:, left].sum(0)))
+            group.append(left.pop(best))
+            m &= z[:, group[-1]]
+        perm += group
+    return np.array(perm)
+
+
 def export_bin(a):
     """A trained model (.pt) as small_net.h's file: int32 hidden, W1
-    input-major [70][h], b1, W2 [32][h], b2, W3 [32], b3, float32"""
+    input-major [70][h], b1, W2 [32][h], b2, W3 [32], b3, float32.
+    --perm-data: hidden units reordered so that units often zero together
+    share a group of 4, which small_net.h's layer 2 skips when all zero.
+    The 8-bit evaluation (integer sums) gives exactly the same values in
+    any order; the float reference (AB_FLOAT=1) sums layer 2 in unit order,
+    so its last bits change."""
     ck = torch.load(a.model, map_location="cpu")
     w = {k: v.float().numpy() for k, v in ck["model"].items()}
-    h = np.array([ck["hidden"]], np.int32)
+    hidden = ck["hidden"]
+    w1, b1, w2 = w["l1.weight"].T, w["l1.bias"], w["l2.weight"]
+    note = ""
+    if a.perm_data:
+        rows = np.load(a.perm_data, mmap_mode="r")
+        rng = np.random.default_rng(0)
+        idx = np.sort(
+            rng.choice(len(rows), min(a.perm_rows, len(rows)), replace=False)
+        )
+        z = zero_activations(
+            w1, b1, np.asarray(rows[idx, :70]).astype(np.uint8)
+        )
+        perm = group_zeros(z)
+        before = z.reshape(len(z), -1, 4).all(2).mean()
+        after = z[:, perm].reshape(len(z), -1, 4).all(2).mean()
+        w1, b1, w2 = w1[:, perm], b1[perm], w2[:, perm]
+        note = f", all-zero groups of 4 {before:.1%} -> {after:.1%}"
+    h = np.array([hidden], np.int32)
     with open(a.out, "wb") as f:
         h.tofile(f)
-        for x in (
-            w["l1.weight"].T,
-            w["l1.bias"],
-            w["l2.weight"],
-            w["l2.bias"],
-            w["l3.weight"][0],
-            w["l3.bias"],
-        ):
+        for x in (w1, b1, w2, w["l2.bias"], w["l3.weight"][0], w["l3.bias"]):
             np.ascontiguousarray(x, np.float32).tofile(f)
-    print(f"{a.out}: hidden {ck['hidden']}")
+    print(f"{a.out}: hidden {hidden}{note}")
 
 
 def reference(a):
@@ -484,6 +528,8 @@ def main():
     p = sub.add_parser("export")
     p.add_argument("model")
     p.add_argument("out")
+    p.add_argument("--perm-data", default="")
+    p.add_argument("--perm-rows", type=int, default=50000)
     p = sub.add_parser("reference")
     p.add_argument("test")
     p.add_argument("model")

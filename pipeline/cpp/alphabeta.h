@@ -188,6 +188,15 @@ class AlphaBeta {
     }
     return b;
   }
+  /// Whether the side to move has a piece in reserve and a space is empty
+  /// (Game::key's words): then a placement is legal, unless a line stands
+  static bool canPlace(uint64_t board, uint64_t rest) {
+    const uint64_t nibble = 0x1111111111111111ULL;
+    const uint64_t occupied = (board | board >> 1 | board >> 2) & nibble;
+    const uint64_t side = rest & 1;
+    const uint64_t reserve = (rest >> (4 + 12 * side)) & 0xFFF;
+    return occupied != nibble && reserve != 0;
+  }
   static uint64_t boardOf(const Game &game) {
     uint64_t board, rest;
     game.key(board, rest);
@@ -197,10 +206,16 @@ class AlphaBeta {
   /// default on) or the full evaluation
   float leafValue(const Game &game, const SmallNet::Acc *from_acc,
                   uint64_t from_board, uint64_t from_rest) const {
-    if (!incremental_)
-      return evaluate(net_, game);
     uint64_t board, rest;
     game.key(board, rest);
+    return leafValue(game, board, rest, from_acc, from_board, from_rest);
+  }
+  /// leafValue with the position's Game::key words
+  float leafValue(const Game &game, uint64_t board, uint64_t rest,
+                  const SmallNet::Acc *from_acc, uint64_t from_board,
+                  uint64_t from_rest) const {
+    if (!incremental_)
+      return evaluate(net_, game);
     const float v =
         net_.scoreFromParent(from_acc, from_board, from_rest, board, rest);
     if (check_incremental_ && v != evaluate(net_, game)) {
@@ -223,6 +238,25 @@ class AlphaBeta {
     if (aborted_)
       return 0.0F;
     PROF_START(t_gen);
+    if (depth <= 0) {
+      // A leaf with no line standing, where the side to move has a piece
+      // in reserve and a space is empty, is not over (any piece may go on
+      // an empty space): evaluated without generating its moves. 89% of
+      // leaves; a standing line (11%) is extended, and needs the moves.
+      uint64_t board, rest;
+      game.key(board, rest);
+      if (!Game::boardHasLine(board) && canPlace(board, rest)) {
+        PROF_ADD(0, t_gen);
+        PROF_START(t_eval);
+        const float v = leafValue(game, board, rest, from_acc, from_board,
+                                  from_rest);
+        PROF_ADD(1, t_eval);
+#ifdef AB_PROFILE
+        ++g_prof[4];  // leaves evaluated
+#endif
+        return v;
+      }
+    }
     MoveMask legal;
     const bool lines = game.getLegalMoves(legal);
     PROF_ADD(0, t_gen);

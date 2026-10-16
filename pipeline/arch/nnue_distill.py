@@ -275,28 +275,63 @@ def train(a):
     # output moves ~8x as far per step: at the full rate layer 2 sometimes
     # saturated for good (1 seed in 6 on a synthetic target; 0 at 1/8)
     lr2 = a.lr / net.r
+    # By default the step is a CUDA graph, so the optimizer is capturable:
+    # step counts, learning rates and beta1 are GPU tensors the schedule
+    # updates between replays. PyTorch 2.14 captures a tensor beta1 only in
+    # the single-tensor update (fused and foreach fail to capture, and a
+    # tensor beta2 too), and its constructor takes tensor betas only as a
+    # pair, so beta1 is swapped in after the schedule is built (below). A
+    # 4-step check through beta1 = 0.95, 0.9, 0.5, 0 matched eager exactly.
+    # --no-graph: the earlier eager loop and optimizer.
+    rates = (a.lr, lr2)
+    if a.graph:
+        rates = tuple(torch.tensor(r, device=DEV) for r in rates)
     opt = torch.optim.AdamW(
         [
-            {"params": [net.w1, net.b1], "lr": a.lr},
-            {"params": [net.w2, net.b2, net.w3, net.b3], "lr": lr2},
+            {"params": [net.w1, net.b1], "lr": rates[0]},
+            {"params": [net.w2, net.b2, net.w3, net.b3], "lr": rates[1]},
         ],
         weight_decay=1e-4,
+        **(
+            {"capturable": True, "fused": False, "foreach": False}
+            if a.graph
+            else {}
+        ),
     )
     sched = torch.optim.lr_scheduler.OneCycleLR(
         opt, max_lr=[a.lr, lr2], total_steps=a.steps, pct_start=0.05
     )
+    # OneCycleLR also cycles Adam's beta1, writing a new float into each
+    # group's betas every step: a recorded graph would keep the beta1 of
+    # its capture. With the graph, beta1 is a GPU tensor the schedule's
+    # value is copied into (sync_beta1).
+    beta1 = []
+    if a.graph:
+        for group in opt.param_groups:
+            beta1.append(torch.tensor(group["betas"][0], device=DEV))
+            group["betas"] = (beta1[-1], group["betas"][1])
+
+    def sync_beta1():
+        for group, b1 in zip(opt.param_groups, beta1):
+            b1.fill_(float(group["betas"][0]))
+            group["betas"] = (b1, group["betas"][1])
+
     g = torch.Generator(device=DEV).manual_seed(a.seed)
     t0 = time.time()
     best, best_step, best_state = 1e9, 0, None
     last_report = time.time()
+    graph = GraphStep(net, opt, states, target, sym, a) if a.graph else None
     for step in range(1, a.steps + 1):
         net.train()
         idx = torch.randint(
             0, len(target), (a.batch,), device=DEV, generator=g
         )
         k = torch.randint(0, 8, (a.batch,), device=DEV, generator=g)
-        x = torch.gather(states[idx], 1, sym[k]).float() * 0.25
-        loss = ((net(x) - target[idx]) ** 2).mean()
+        if graph is not None:
+            loss = graph(idx, k)
+        else:
+            x = torch.gather(states[idx], 1, sym[k]).float() * 0.25
+            loss = ((net(x) - target[idx]) ** 2).mean()
         if a.report_seconds and time.time() - last_report >= a.report_seconds:
             last_report = time.time()
             print(
@@ -305,14 +340,13 @@ def train(a):
                 file=sys.stderr,
                 flush=True,
             )
-        opt.zero_grad(set_to_none=True)
-        loss.backward()
-        opt.step()
+        if graph is None:
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+            clip_and_project(net, a)
         sched.step()
-        if a.clip_w2 > 0:  # int8-friendly layer 2 (small_net.h: x 64)
-            with torch.no_grad():
-                net.w2.clamp_(-a.clip_w2, a.clip_w2)
-        net.project()
+        sync_beta1()
         if a.select == "teacher" and (
             step % a.eval_every == 0 or step == a.steps
         ):
@@ -353,6 +387,65 @@ def train(a):
     with open(results, "a") as f:
         f.write(json.dumps(result) + "\n")
     print(json.dumps(result))
+
+
+def clip_and_project(net, a):
+    """After each step: layer 2 clipped for int8 (small_net.h: x 64), and
+    the monotone constraints"""
+    if a.clip_w2 > 0:
+        with torch.no_grad():
+            net.w2.clamp_(-a.clip_w2, a.clip_w2)
+    net.project()
+
+
+class GraphStep:
+    """One training step recorded as a CUDA graph and replayed (as in
+    fit.py). A step of this 26k-parameter network is ~100 small kernels,
+    and their launches took nearly all of its 2-4 ms. The random rows and
+    symmetries are drawn eagerly, as before, and copied in, so the random
+    sequence is unchanged. Capture needs a few warm-up steps; the weights
+    and the optimizer state are restored afterwards."""
+
+    def __init__(self, net, opt, states, target, sym, a):
+        self.idx = torch.zeros(a.batch, dtype=torch.long, device=DEV)
+        self.k = torch.zeros(a.batch, dtype=torch.long, device=DEV)
+        params = list(net.parameters())
+        saved = [p.detach().clone() for p in params]
+
+        def step():
+            x = torch.gather(states[self.idx], 1, sym[self.k]).float() * 0.25
+            loss = ((net(x) - target[self.idx]) ** 2).mean()
+            loss.backward()
+            opt.step()
+            clip_and_project(net, a)
+            return loss
+
+        side = torch.cuda.Stream()
+        side.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(side):
+            for _ in range(3):
+                opt.zero_grad(set_to_none=True)
+                step()
+        torch.cuda.current_stream().wait_stream(side)
+        self.graph = torch.cuda.CUDAGraph()
+        opt.zero_grad(set_to_none=True)
+        with torch.cuda.graph(self.graph):
+            self.loss = step()
+        # Undo the warm-up and the capture's own step: the starting weights,
+        # and a fresh optimizer (moments and step counts 0)
+        with torch.no_grad():
+            for p, v in zip(params, saved):
+                p.copy_(v)
+            for st in opt.state.values():
+                for v in st.values():
+                    if torch.is_tensor(v):
+                        v.zero_()
+
+    def __call__(self, idx, k):
+        self.idx.copy_(idx)
+        self.k.copy_(k)
+        self.graph.replay()
+        return self.loss
 
 
 def load_dense(net, w):
@@ -499,6 +592,13 @@ def main():
     p.add_argument("--lr", type=float, default=3e-3)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--eval-every", type=int, default=2000)
+    p.add_argument(
+        "--no-graph",
+        dest="graph",
+        action="store_false",
+        help="eager steps and the earlier optimizer, instead of a CUDA graph",
+    )
+
     p.add_argument("--tag", default="small")
     p.add_argument("--init", default="", help="warm start from MODEL.pt")
     p.add_argument(

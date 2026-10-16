@@ -41,12 +41,14 @@ inline constexpr SmallNetNonzeroTable kSmallNetNonzero{};
 class SmallNet {
  public:
   static constexpr int32_t kMaxHidden = 2048;
-  /// Incremental accumulators are 16-bit: the layer-1 sums of every
-  /// position measured fit with room to spare (max 11896 of 32767), and
-  /// wrap-around in intermediate sums cancels, so the results are the same
-  /// integers as the 32-bit full evaluation, twice as many per instruction
-  /// (entry 23)
-  using Acc = int16_t;
+  /// Incremental accumulators are 32-bit, the same integers as the full
+  /// evaluation. They were 16-bit (entry 23: the distilled network's sums
+  /// reached 11896 of 32767, and wrap-around in intermediate sums cancels),
+  /// but the self-play networks' layer-1 sums grew past 16 bits: ab-1 gen
+  /// 44 reaches 33382 at the start position and 50703 in its data, 11.7% of
+  /// positions have a unit beyond 32767, and a wrapped sum turns a fully on
+  /// unit off or the reverse (entry 26)
+  using Acc = int32_t;
   explicit SmallNet(const std::string &path) {
     FILE *f = std::fopen(path.c_str(), "rb");
     if (f == nullptr || std::fread(&h_, 4, 1, f) != 1 || h_ % 64 != 0 ||

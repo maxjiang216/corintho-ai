@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -23,7 +24,15 @@
 #include <x86intrin.h>
 // Cycles by part of an alpha-beta node (worklog entry 22): move generation,
 // network evaluation, move ordering, child setup; and counts
-inline thread_local uint64_t g_prof[8];
+// 8: interior accumulator update, 9: key + table probe
+inline thread_local uint64_t g_prof[10];
+// Cutoffs by remaining depth (0-15): nodes expanded, nodes cut off, cut by
+// the first move tried, moves tried before the cut, and the cutting move's
+// ordering class (key >> 60: 0 history, 1 quiet, 2 line-making, 3 table)
+struct OrderStats {
+  uint64_t expanded[16], cut[16], cut_first[16], tried[16], by_class[16][4];
+};
+inline thread_local OrderStats g_order{};
 #define PROF_START(v) const uint64_t v = __rdtsc()
 #define PROF_ADD(i, v) (g_prof[i] += __rdtsc() - (v))
 #else
@@ -217,6 +226,7 @@ class AlphaBeta {
 #endif
       return v;
     }
+    PROF_START(t_tt);
     uint64_t board, rest;
     game.key(board, rest);
     Entry &e = table_[(board * 0x9E3779B97F4A7C15ULL ^ rest) & mask_];
@@ -229,6 +239,7 @@ class AlphaBeta {
           return e.score;
       }
     }
+    PROF_ADD(9, t_tt);
     int32_t moves[kNumMoves], n = 0;
     forEachMove(legal, [&](int32_t m) { moves[n++] = m; });
     const int32_t side = static_cast<int32_t>(rest & 1);
@@ -315,15 +326,18 @@ class AlphaBeta {
     PROF_ADD(2, t_order);
 #ifdef AB_PROFILE
     ++g_prof[5];  // interior nodes expanded
+    ++g_order.expanded[std::min(std::max(depth, 0), 15)];
 #endif
     const float alpha0 = alpha;
     float best = -kInf;
     int32_t best_move = moves[0];
     // This node's accumulator, for its children
     alignas(32) SmallNet::Acc acc[2 * SmallNet::kMaxHidden];
+    PROF_START(t_acc);
     if (incremental_)
       net_.updateAccumulators(from_acc, from_board, from_rest, board, rest,
                               acc);
+    PROF_ADD(8, t_acc);
     for (int32_t i = 0; i < n; ++i) {
       // Pick the best remaining move only when it is needed: a cutoff
       // usually comes after one or two moves, so sorting all of them
@@ -373,6 +387,15 @@ class AlphaBeta {
       if (s > alpha)
         alpha = s;
       if (alpha >= beta) {
+#ifdef AB_PROFILE
+        {
+          const int32_t d = std::min(std::max(depth, 0), 15);
+          ++g_order.cut[d];
+          g_order.cut_first[d] += i == 0;
+          g_order.tried[d] += static_cast<uint64_t>(i + 1);
+          ++g_order.by_class[d][key[moves[i]] >> 60];
+        }
+#endif
         history_[side][moves[i]] += depth * depth;
         break;
       }
@@ -414,6 +437,44 @@ class AlphaBeta {
   bool aborted_{false};
   uint64_t nodes_{0};
 };
+
+#ifdef AB_PROFILE
+/// Adds this thread's cutoff counters to `total`
+inline void addOrderStats(OrderStats &total) {
+  static std::mutex mutex;
+  std::lock_guard<std::mutex> lock(mutex);
+  for (int d = 0; d < 16; ++d) {
+    total.expanded[d] += g_order.expanded[d];
+    total.cut[d] += g_order.cut[d];
+    total.cut_first[d] += g_order.cut_first[d];
+    total.tried[d] += g_order.tried[d];
+    for (int c = 0; c < 4; ++c)
+      total.by_class[d][c] += g_order.by_class[d][c];
+  }
+}
+inline void printOrderStats(const OrderStats &t, uint64_t nodes) {
+  uint64_t e = 0, c = 0, f = 0;
+  std::printf("depth  expanded  cut%%  first%%  tried/cut  cut by "
+              "hist/quiet/line/table %%\n");
+  for (int d = 0; d < 16; ++d) {
+    if (t.expanded[d] == 0)
+      continue;
+    e += t.expanded[d], c += t.cut[d], f += t.cut_first[d];
+    const double cut = static_cast<double>(std::max<uint64_t>(1, t.cut[d]));
+    std::printf("%5d %9.1f%% %5.1f %6.1f %10.2f  %4.1f %4.1f %4.1f %4.1f\n",
+                d, 100.0 * t.expanded[d] / std::max<uint64_t>(1, nodes),
+                100.0 * t.cut[d] / t.expanded[d], 100.0 * t.cut_first[d] / cut,
+                t.tried[d] / cut, 100.0 * t.by_class[d][0] / cut,
+                100.0 * t.by_class[d][1] / cut, 100.0 * t.by_class[d][2] / cut,
+                100.0 * t.by_class[d][3] / cut);
+  }
+  std::printf("all: %.1f%% of nodes expanded, %.1f%% of those cut, %.1f%% of "
+              "cuts by the first move\n",
+              100.0 * e / std::max<uint64_t>(1, nodes),
+              100.0 * c / std::max<uint64_t>(1, e),
+              100.0 * f / std::max<uint64_t>(1, c));
+}
+#endif
 
 }  // namespace ab
 

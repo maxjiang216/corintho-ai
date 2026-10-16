@@ -4,7 +4,7 @@
 //
 //   ab_match --small NET.bin --az MODEL.onnx [--games 300] [--threads 18]
 //            [--ab-seconds 2] [--mcts-searches 1600] [--opening 4]
-//            [--solve-p 27] [--seed 1]
+//            [--solve-p 27] [--seed 1] [--ab-depth D]
 //
 // Openings: --opening random legal moves from the start, each opening played
 // twice with colours swapped. A game is adjudicated by exact solution once
@@ -114,6 +114,9 @@ int main(int argc, char **argv) {
   const int32_t games = static_cast<int32_t>(a.num("games", 300));
   const int32_t threads = static_cast<int32_t>(a.num("threads", 18));
   const double ab_seconds = a.num("ab-seconds", 2.0);
+  // A fixed depth instead (with --ab-seconds very large): games independent
+  // of timing
+  const int32_t ab_depth = static_cast<int32_t>(a.num("ab-depth", 64));
   const int32_t mcts_searches =
       static_cast<int32_t>(a.num("mcts-searches", 1600));
   const int32_t opening = static_cast<int32_t>(a.num("opening", 4));
@@ -171,7 +174,7 @@ int main(int argc, char **argv) {
         int32_t move;
         if (ab_to_move) {
           const auto t = Clock::now();
-          const AlphaBeta::Result r = ab.choose(game, ab_seconds);
+          const AlphaBeta::Result r = ab.choose(game, ab_seconds, ab_depth);
           st.ab_seconds += since(t);
           ++st.ab_moves;
           st.depth_sum += r.depth;
@@ -213,10 +216,10 @@ int main(int argc, char **argv) {
     }
   };
 #ifdef AB_PROFILE
-  std::atomic<uint64_t> prof_total[8]{};
+  std::atomic<uint64_t> prof_total[10]{};
   auto worker_profiled = [&]() {
     worker();
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < 10; ++i)
       prof_total[i] += g_prof[i];
   };
 #else
@@ -264,12 +267,15 @@ int main(int argc, char **argv) {
               mcts_s / std::max(1, mcts_m), mcts_searches);
   std::printf("wall %.0f s\n", since(t0));
 #ifdef AB_PROFILE
-  const double cycles = static_cast<double>(prof_total[0] + prof_total[1] +
-                                            prof_total[2] + prof_total[3]);
-  const char *names[4] = {"move generation", "network evaluation",
-                          "move ordering", "child copy + doMove"};
+  const double cycles = static_cast<double>(
+      prof_total[0] + prof_total[1] + prof_total[2] + prof_total[3] +
+      prof_total[8] + prof_total[9]);
+  const int parts[6] = {0, 1, 2, 3, 8, 9};
+  const char *names[10] = {"move generation", "network evaluation",
+                           "move ordering", "child copy + doMove", "", "",
+                           "", "", "accumulator update", "key + table probe"};
   const double all_nodes = static_cast<double>(nodes);
-  for (int i = 0; i < 4; ++i)
+  for (int i : parts)
     std::printf("%-20s %5.1f%% of timed cycles, %6.0f cycles per node\n",
                 names[i], 100.0 * prof_total[i] / cycles,
                 prof_total[i] / all_nodes);

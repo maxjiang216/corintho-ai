@@ -6,6 +6,8 @@
 #   make build/ab_match   alpha-beta vs MCTS match tool (entry 22)
 #   make build/ab_bench   fixed-depth alpha-beta benchmark (entry 26)
 #   make build/ab_selfplay   alpha-beta self-play positions (entry 25)
+#   make build/leaf_bench   small-network leaf evaluation benchmark
+#                           (nn-architectures entry 26)
 #   make clean
 
 ifeq ($(origin CXX),default)
@@ -59,6 +61,11 @@ $(BUILD)/ab_bench: $(BUILD)/ab_bench.o $(CORE:%=$(BUILD)/%.o)
 # Alpha-beta self-play (worklog entry 25): CPU only, no ONNX Runtime; not
 # part of `all`
 $(BUILD)/ab_selfplay: $(BUILD)/ab_selfplay.o $(CORE:%=$(BUILD)/%.o)
+	$(CXX) $^ -fopenmp -flto -O3 -march=native -o $@
+
+# Leaf evaluation microbenchmark (nn-architectures worklog, entry 26); not
+# part of `all`
+$(BUILD)/leaf_bench: $(BUILD)/leaf_bench.o $(CORE:%=$(BUILD)/%.o)
 	$(CXX) $^ -fopenmp -flto -O3 -march=native -o $@
 
 # Rules-derived features for pipeline/arch (legal-move masks, line spaces),

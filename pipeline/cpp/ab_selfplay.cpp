@@ -274,9 +274,18 @@ int main(int argc, char **argv) {
       }
     }
   };
+#ifdef AB_PROFILE
+  OrderStats order_total{};
+  auto worker_profiled = [&]() {
+    worker();
+    ab::addOrderStats(order_total);
+  };
+#else
+  auto &worker_profiled = worker;
+#endif
   std::vector<std::thread> pool;
   for (int32_t i = 0; i < threads; ++i)
-    pool.emplace_back(worker);
+    pool.emplace_back(worker_profiled);
   for (std::thread &t : pool)
     t.join();
   writer.close();
@@ -295,5 +304,12 @@ int main(int argc, char **argv) {
               static_cast<double>(nodes) / std::max(1e-9, search_seconds) /
                   1e3,
               since(t0));
+  std::printf("nodes %llu, %.0f per position\n",
+              static_cast<unsigned long long>(nodes),
+              static_cast<double>(nodes) /
+                  std::max<double>(1, static_cast<double>(writer.rows())));
+#ifdef AB_PROFILE
+  ab::printOrderStats(order_total, nodes);
+#endif
   return 0;
 }

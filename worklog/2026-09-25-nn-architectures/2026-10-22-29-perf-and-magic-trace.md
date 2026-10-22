@@ -59,6 +59,34 @@ changed. The ideas at the end are untested.
   (`util.h:126`) 9%**; the per-child line check (`solver.cpp:421`) 8%;
   `c.replies == 0` (`:424`) 4%.
 
+## The magic-trace snapshot, read
+
+Read with Perfetto's trace processor (`pip install perfetto pandas`;
+`TraceProcessor(trace="solver-p29.fxt")`, SQL over the `slice` table)
+rather than the web UI.
+
+- The default snapshot holds **310 us** (about 2,300 `getLegalMoves`
+  calls). `-snapshot-size` raises it.
+- **Call stacks are garbled**: the recursion of `Solver::search` is not
+  reconstructed (it appears once, under `getLegalMoves`, which spans the
+  whole window). So per-node durations cannot be read off this trace. The
+  likely cause is the LTO -O3 build; the magic-trace wiki's advice (no LTO,
+  frame pointers, `noinline` on `search`) would be needed for a node view.
+- Leaf calls are timed reliably:
+
+  | call | n | median | p90 | p99 | max |
+  |---|---|---|---|---|---|
+  | `getLegalMoves` | 2,297 | 24 ns | 38 ns | 153 ns | 245 ns |
+  | `doMove` | 226 | 11 ns | 21 ns | 72 ns | 131 ns |
+  | `Solver::store` | 90 | 14 ns | 124 ns | 2.0 us | 12.0 us |
+
+- `getLegalMoves` starts are 82 ns apart at the median (p90 297 ns): a
+  rough node cadence. These three calls cover 28% of the window; the rest
+  is `search`'s own inlined body (sort, probe, prefetch), as perf found.
+- `store`'s long tail includes "untraced" (kernel) spans of 1-6 us. Not
+  page faults: the whole P <= 27 run has 4,845 page faults and 0.5% kernel
+  cycles. Probably interrupts or tracing overhead; ignore.
+
 ## Ideas, untested (one change per commit, exact gates)
 
 1. **Branch-free `MoveMask::test`.** `i < 64 ? lo-test : hi-test` compiled
@@ -80,8 +108,9 @@ changed. The ideas at the end are untested.
    bit-identical (needs a statistical check). Measure before choosing.
 5. **AB layer 2**: same pattern (variable group count, 20% of misses);
    e.g. pad the group list to a multiple of 3 with a zero group.
-6. Read the magic-trace (`solver-p29.fxt`): per-node durations, and
-   whether the probe stall lands on the first child as idea 2 assumes.
+6. A node-level magic-trace: a no-LTO build with `noinline` on `search`
+   and a larger `-snapshot-size`, to see per-node time and whether the
+   probe stall lands on the first child as idea 2 assumes.
 7. The lazy-children WIP (stash) on top of #172, re-measured with
    `perf stat` instruction and miss counts instead of wall time alone.
 

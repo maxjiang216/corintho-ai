@@ -37,6 +37,8 @@ on fixed data first (supervised), then confirm the best by matches.
 | 24 | [symmetry-tied and reserve-monotone small networks](2026-10-03-24-symmetric-and-monotone-small-networks.md) | Code for the next distillation sweep. `--tie`: weights tied across the 8 symmetries, exactly invariant, 3.3k free parameters instead of 26k, same dense network at inference. `--mono-m/--mono-m2`: board-only and reserve-aware units, value provably monotone in reserves. `export` writes `small_net.h`'s file. Tied layer 2 needs lr / 8 (it saturated for good in 1 of 6 seeds). `arch/nnue_sweep.sh` runs 3 seeds of each. Results: tying loses everywhere (P 28-35 outcome +2.7%): dropped, random orientation per sample kept. Monotone: +1.1% on outcomes at P 28-35, +0.1% at P 36+, +4% exact at P 23-27; larger reserve-aware shares do not help. `ab_match` vs MCTS: plain 0.490, mono 0.495 (equal): **monotone kept, free in play**. |
 | 25 | [alpha-beta self-play from a blank network](2026-10-04-25-alpha-beta-self-play.md) | `ab_selfplay` (fixed-depth AB, openings deduplicated up to symmetry, sampled first moves, exact solves at P <= 27, rows with search value, outcome and exact labels), `nnue_distill.py init/mix/--init`, `arch/ab_loop.sh`. Random network on 4 threads: 118 positions/s at depth 6 (sampling 2.6x of the cost, the solver nothing). Second player already ahead without sampling (64-1-104). |
 | 26 | [SAT superoptimized line detection, solver and engine speedups](2026-10-21-26-sat-superoptimized-line-detection.md) | z3 superoptimizer and proofs in `bench/superopt/` (minimal 5-instruction top-of-stack kernel; 12 equivalences over all 2^64 boards). Line detection in the nibble layout, one-`pext` key/reserves, fused `breakersOfLines`, branch-free `lineMakingMoves`, and a scarce-placement-last ordering rule found with oracle labels and tiny trees (`bench/ordering/`). Solver P <= 27: 4.51 -> 3.28 s, P <= 29: 23.70 -> 18.09 s, identical results. `ab_bench`: identical search 6.09 -> 5.62 s; `AB_SCARCE` -4 to -5% nodes. Tried and dropped: symmetry table, threat search, ETC, df-pn (`bench/dfpn.cpp`), killers, other orderings, probes. |
+| 27 | [alpha-beta engine speed](2026-10-16-27-alpha-beta-engine-speed.md) | **Self-play 2.5x faster at equal strength** (x0.406 at 18 threads; ~12.9 -> ~7.4 min per 800k-position generation, training now ~45%). Bit-identical: sparse layer 2 with 12 accumulators (dependency chain + mispredicted skip), hidden units permuted at export (`--perm-data`, zero groups 62 -> 77%), branch-free layer 3, leaves skip move generation. Equal strength in 600-game paired matches: killers (-32%), rules ordering with no scores (-12%), staged ordering (-15%). Ruled out: code layout, table size, evaluation cache. Training as a CUDA graph: 80k steps 165 -> 45 s (OneCycleLR's beta1 cycling needed a tensor beta1; fused AdamW cannot capture it). |
+| 28 | [the alpha-beta engine work on top of #172](2026-10-22-28-rebase-onto-172.md) | Branch `perf/on-main` from #172. #172's solver checked here: P <= 27 nodes 29.8M -> 24.7M, wall -24%, identical results. One real conflict, the engine ordering: rules + staging + killers kept (about 20% faster than #172's keys ordering with killers), #172's `lineMakingMoves` and scarce rule ported in (exact; neutral). `main` still has the 16-bit accumulator overflow. #172's `AB_SCARCE` adds 16-26% nodes to the keys ordering with trained networks when killers are off. |
 
 ## The developer's ideas (2026-09-25), to work through
 
@@ -69,6 +71,11 @@ kept no samples.
 
 ## Where to resume
 
+- **2026-10-22 (entry 28):** work continues on `perf/on-main`, cut from
+  #172 with entry 27's engine work and the CUDA-graph training step
+  carried over. Still on `backup/clever-babbage-2026-10-22` only: the
+  variety work (`--sym-moves`, `--book-delta`, analysis tools) and its
+  entry. Next: perf / magictrace (Intel PT) profiling.
 - No run is going (loop-1 stopped at gen 15; night-1 paused after it4,
   night-2 after it1; solve-27 and solve-0 stopped after gen 5; all
   resumable, all data kept).

@@ -47,7 +47,7 @@ class SmallNet {
   /// but the self-play networks' layer-1 sums grew past 16 bits: ab-1 gen
   /// 44 reaches 33382 at the start position and 50703 in its data, 11.7% of
   /// positions have a unit beyond 32767, and a wrapped sum turns a fully on
-  /// unit off or the reverse (entry 26)
+  /// unit off or the reverse (entry 27)
   using Acc = int32_t;
   explicit SmallNet(const std::string &path) {
     FILE *f = std::fopen(path.c_str(), "rb");

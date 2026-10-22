@@ -298,7 +298,7 @@ class AlphaBeta {
     // killers) is searched first, and the other moves are scanned
     // (scanRest) only if it does not cut off: most nodes cut off on the
     // first move tried, so most never scan (AB_STAGE=0: scan before
-    // searching, the order of entry 26's first rules ordering)
+    // searching, the order of entry 27's first rules ordering)
     bool scanned = keys_order_;
     MoveMask taken;  // moves already in the list
     // Rules, tactics first: a line the opponent cannot break wins at once

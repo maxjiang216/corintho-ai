@@ -1,5 +1,5 @@
 """Game-by-game comparison of two ab_match runs (worklog
-2026-09-25-nn-architectures, entry 26).
+2026-09-25-nn-architectures, entry 27).
 
 With --ab-depth (alpha-beta at a fixed depth) and fixed MCTS searches, a
 match is deterministic given its seed, so two runs with the same seed and

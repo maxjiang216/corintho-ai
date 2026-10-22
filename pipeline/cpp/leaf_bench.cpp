@@ -1,5 +1,5 @@
 // Leaf evaluation microbenchmark (worklog 2026-09-25-nn-architectures,
-// entry 26): SmallNet::scoreFromParent on parent/child pairs from games
+// entry 27): SmallNet::scoreFromParent on parent/child pairs from games
 // whose moves come from a depth-3 search (30% random, the first 4 random),
 // so the leaves look like the search's. Prints a checksum of every score
 // (equal checksums: bit-identical evaluation) and the best of 2000 passes,

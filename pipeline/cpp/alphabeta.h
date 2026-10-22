@@ -311,10 +311,14 @@ class AlphaBeta {
       int32_t line_moves[kNumMoves], line_replies[kNumMoves], nl = 0;
       int32_t quiet_moves[kNumMoves], nq = 0;
       const uint64_t words[2] = {legal.lo & ~taken.lo, legal.hi & ~taken.hi};
+      // With no line standing, one pass over the board says which moves
+      // make one (Game::lineMakingMoves, worklog entry 26)
+      const MoveMask making = lines ? MoveMask{} : game.lineMakingMoves();
       for (int32_t w = 0; w < 2; ++w) {
         for (uint64_t bits = words[w]; bits != 0; bits &= bits - 1) {
           const int32_t m = __builtin_ctzll(bits) + 64 * w;
-          if (!Game::boardHasLine(childBoard(board, m))) {
+          if (lines ? !Game::boardHasLine(childBoard(board, m))
+                    : !making.test(m)) {
             quiet_moves[nq++] = m;
             continue;
           }

@@ -310,6 +310,7 @@ class AlphaBeta {
       PROF_START(t_order);
       int32_t line_moves[kNumMoves], line_replies[kNumMoves], nl = 0;
       int32_t quiet_moves[kNumMoves], nq = 0;
+      int32_t scarce_moves[kNumMoves], ns = 0;
       const uint64_t words[2] = {legal.lo & ~taken.lo, legal.hi & ~taken.hi};
       // With no line standing, one pass over the board says which moves
       // make one (Game::lineMakingMoves, worklog entry 26)
@@ -319,7 +320,15 @@ class AlphaBeta {
           const int32_t m = __builtin_ctzll(bits) + 64 * w;
           if (lines ? !Game::boardHasLine(childBoard(board, m))
                     : !making.test(m)) {
-            quiet_moves[nq++] = m;
+            // The solver's rule (worklog entry 26, AB_SCARCE): a placement
+            // that would leave the mover one or none of its piece type
+            // goes after the other quiet moves
+            const MoveInfo &info = kMoveTable[m];
+            if (scarce_order_ && info.is_place &&
+                ((rest >> (4 + 4 * (side * 3 + info.piece))) & 0xF) <= 2)
+              scarce_moves[ns++] = m;
+            else
+              quiet_moves[nq++] = m;
             continue;
           }
           Game child = game;
@@ -346,6 +355,10 @@ class AlphaBeta {
       }
       for (int32_t i = 0; i < nq; ++i) {
         moves[n] = quiet_moves[i];
+        cls[n++] = 1;
+      }
+      for (int32_t i = 0; i < ns; ++i) {
+        moves[n] = scarce_moves[i];
         cls[n++] = 1;
       }
       PROF_ADD(2, t_order);

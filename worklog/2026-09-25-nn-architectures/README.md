@@ -41,6 +41,7 @@ on fixed data first (supervised), then confirm the best by matches.
 | 28 | [the alpha-beta engine work on top of #172](2026-10-22-28-rebase-onto-172.md) | Branch `perf/on-main` from #172. #172's solver checked here: P <= 27 nodes 29.8M -> 24.7M, wall -24%, identical results. One real conflict, the engine ordering: rules + staging + killers kept (about 20% faster than #172's keys ordering with killers), #172's `lineMakingMoves` and scarce rule ported in (exact; neutral). `main` still has the 16-bit accumulator overflow. #172's `AB_SCARCE` adds 16-26% nodes to the keys ordering with trained networks when killers are off. |
 | 29 | [perf and magic-trace](2026-10-22-29-perf-and-magic-trace.md) | perf works after `perf_event_paranoid=1`. AB engine: IPC 3.27, network ~62% of cycles, branch mispredicts 16% of slots (data-dependent loop exits in layers 2-3). Solver: IPC 2.57, mispredicts 23% (child sort 19%, `MoveMask::test` 9%), 18.5% of cycles on the table probe. magic-trace (`bench/results/perf-2026-10-22/solver-p29.fxt`): 310 us, recursion garbled under LTO; getLegalMoves 24 ns, doMove 11 ns median. Seven untested ideas. |
 | 30 | [line-making children first](2026-10-22-30-line-making-children-first.md) | Entry 29's branch-free `MoveMask::test` was a wrong diagnosis (no change; the miss is the caller's line test). Building children from `legal & making`, then `legal & ~making`: exact (P <= 27 and P <= 29), cycles x0.88, instructions x0.90, branch misses x0.77. |
+| 31 | [prefetch at child build: not adopted](2026-10-22-31-prefetch-at-build-not-adopted.md) | Exact but +5 to +15% time. Premise wrong: L2-miss stalls are ~0.25% of solver cycles (the table is effectively in cache); entry 29's 18.5% on the probe line is not memory latency. |
 
 ## The developer's ideas (2026-09-25), to work through
 
@@ -78,7 +79,9 @@ kept no samples.
   carried over. Still on `backup/clever-babbage-2026-10-22` only: the
   variety work (`--sym-moves`, `--book-delta`, analysis tools) and its
   entry. Entry 29 profiled with perf and magic-trace; entry 30 took
-  the solver -12% cycles; next: entry 29's idea 2 (prefetch at child build).
+  the solver -12% cycles; entry 31: idea 2
+  (prefetch at build) slower, premise wrong. Next: re-profile, then idea 3
+  (branch-free child sort).
 - No run is going (loop-1 stopped at gen 15; night-1 paused after it4,
   night-2 after it1; solve-27 and solve-0 stopped after gen 5; all
   resumable, all data kept).

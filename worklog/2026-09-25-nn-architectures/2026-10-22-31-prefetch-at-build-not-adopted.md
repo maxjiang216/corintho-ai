@@ -22,6 +22,13 @@ Both: identical result and nodes per position at P <= 27 and P <= 29.
 
 ## Why the premise was wrong
 
+> Correction (entry 32): every counter below was taken on builds that
+> already prefetch (after the sort). The low stall counts show that
+> prefetch hides the latency, not that there is none: the 16 MB table
+> does not fit L1, and a solve's touched part fits L2. Moving the
+> prefetch earlier had nothing left to hide; removing it would not be
+> free (entry 13).
+
 Variant 2 against the baseline, P <= 27, 2 interleaved rounds:
 
 | counter | base | variant 2 |

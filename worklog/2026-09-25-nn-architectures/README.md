@@ -40,6 +40,7 @@ on fixed data first (supervised), then confirm the best by matches.
 | 27 | [alpha-beta engine speed](2026-10-16-27-alpha-beta-engine-speed.md) | **Self-play 2.5x faster at equal strength** (x0.406 at 18 threads; ~12.9 -> ~7.4 min per 800k-position generation, training now ~45%). Bit-identical: sparse layer 2 with 12 accumulators (dependency chain + mispredicted skip), hidden units permuted at export (`--perm-data`, zero groups 62 -> 77%), branch-free layer 3, leaves skip move generation. Equal strength in 600-game paired matches: killers (-32%), rules ordering with no scores (-12%), staged ordering (-15%). Ruled out: code layout, table size, evaluation cache. Training as a CUDA graph: 80k steps 165 -> 45 s (OneCycleLR's beta1 cycling needed a tensor beta1; fused AdamW cannot capture it). |
 | 28 | [the alpha-beta engine work on top of #172](2026-10-22-28-rebase-onto-172.md) | Branch `perf/on-main` from #172. #172's solver checked here: P <= 27 nodes 29.8M -> 24.7M, wall -24%, identical results. One real conflict, the engine ordering: rules + staging + killers kept (about 20% faster than #172's keys ordering with killers), #172's `lineMakingMoves` and scarce rule ported in (exact; neutral). `main` still has the 16-bit accumulator overflow. #172's `AB_SCARCE` adds 16-26% nodes to the keys ordering with trained networks when killers are off. |
 | 29 | [perf and magic-trace](2026-10-22-29-perf-and-magic-trace.md) | perf works after `perf_event_paranoid=1`. AB engine: IPC 3.27, network ~62% of cycles, branch mispredicts 16% of slots (data-dependent loop exits in layers 2-3). Solver: IPC 2.57, mispredicts 23% (child sort 19%, `MoveMask::test` 9%), 18.5% of cycles on the table probe. magic-trace (`bench/results/perf-2026-10-22/solver-p29.fxt`): 310 us, recursion garbled under LTO; getLegalMoves 24 ns, doMove 11 ns median. Seven untested ideas. |
+| 30 | [line-making children first](2026-10-22-30-line-making-children-first.md) | Entry 29's branch-free `MoveMask::test` was a wrong diagnosis (no change; the miss is the caller's line test). Building children from `legal & making`, then `legal & ~making`: exact (P <= 27 and P <= 29), cycles x0.88, instructions x0.90, branch misses x0.77. |
 
 ## The developer's ideas (2026-09-25), to work through
 
@@ -76,8 +77,8 @@ kept no samples.
   #172 with entry 27's engine work and the CUDA-graph training step
   carried over. Still on `backup/clever-babbage-2026-10-22` only: the
   variety work (`--sym-moves`, `--book-delta`, analysis tools) and its
-  entry. Entry 29 profiled with perf and magic-trace; next: its ideas,
-  starting with a branch-free `MoveMask::test`.
+  entry. Entry 29 profiled with perf and magic-trace; entry 30 took
+  the solver -12% cycles; next: entry 29's idea 2 (prefetch at child build).
 - No run is going (loop-1 stopped at gen 15; night-1 paused after it4,
   night-2 after it1; solve-27 and solve-0 stopped after gen 5; all
   resumable, all data kept).

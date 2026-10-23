@@ -89,7 +89,8 @@ rather than the web UI.
 
 ## Ideas, untested (one change per commit, exact gates)
 
-1. **Branch-free `MoveMask::test`.** `i < 64 ? lo-test : hi-test` compiled
+1. **Branch-free `MoveMask::test`.** (Entry 30: wrong diagnosis, no
+   change; the miss is the caller's line test, fixed there instead.) `i < 64 ? lo-test : hi-test` compiled
    to a jump that flips once per node (moves arrive in ID order), ~9% of
    the solver's misses. Write `const uint64_t w = i < 64 ? lo : hi;
    return (w >> (i & 63)) & 1;` and check the asm for a cmov. Exact by

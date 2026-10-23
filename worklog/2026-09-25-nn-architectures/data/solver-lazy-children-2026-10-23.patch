@@ -1,0 +1,106 @@
+diff --git a/corintho_ai/cpp/src/solver.cpp b/corintho_ai/cpp/src/solver.cpp
+index cfdbdee..20fab61 100644
+--- a/corintho_ai/cpp/src/solver.cpp
++++ b/corintho_ai/cpp/src/solver.cpp
+@@ -74,6 +74,26 @@ uint32_t boardMatches(const Solver::Bucket &bucket, uint64_t board) {
+ #endif
+ }
+ 
++// A child's Game::key words from its parent's, as Game::doMove makes them:
++// frozen bits cleared, the move made, its destination frozen, the side to
++// move flipped, and a placement's piece taken from the mover's reserve
++void childKey(uint64_t board, uint64_t rest, int32_t move, uint64_t &cboard,
++              uint64_t &crest) {
++  const MoveInfo &info = kMoveTable[move];
++  uint64_t b = board & kUnfrozenMask;
++  if (info.is_place) {
++    b |= uint64_t{1} << (info.to * 4 + info.piece);
++    crest = rest - (uint64_t{1} << (4 + 4 * ((rest & 1) * 3 + info.piece)));
++  } else {
++    const uint64_t stack = (b >> (info.from * 4)) & kStackMask;
++    b &= ~(kStackMask << (info.from * 4));
++    b |= stack << (info.to * 4);
++    crest = rest;
++  }
++  cboard = b | uint64_t{1} << (info.to * 4 + kFrozen);
++  crest ^= 1;
++}
++
+ uint64_t mix(uint64_t board, uint64_t rest) {
+   uint64_t x = board * 0x9E3779B97F4A7C15ULL ^ (rest + 0x632BE59BD9B4E019ULL);
+   x ^= x >> 29;
+@@ -379,6 +399,8 @@ int32_t Solver::search(const Game &game, const MoveMask &legal, bool lines,
+     int32_t move;
+     int32_t replies;
+     bool lines;
++    bool built;  // game set (every child but the quiet ones of a lineless
++                 // node, built when searched)
+   };
+   // Uninitialized: default-constructing 96 Games (each set to the starting
+   // position) was ~14% of the solver's instructions (entry 08)
+@@ -416,8 +438,18 @@ int32_t Solver::search(const Game &game, const MoveMask &legal, bool lines,
+     assert(n < kMaxLegalMoves);
+     const int32_t rank = kQuietRank[m] + (m >= 48 ? scarce_rank[(m - 48) >> 4]
+                                                   : 0);  // placement IDs
+-    Child &c =
+-        *new (&children[n]) Child{game, {}, m, kNumMoves + 1 + rank, false};
++    Child &c = children[n];
++    c.move = m;
++    c.replies = kNumMoves + 1 + rank;
++    c.lines = false;
++    c.built = makes_line != 0;
++    if (makes_line == 0) {
++      // Quiet: the move alone; its Game is built only if the search reaches
++      // it (~1.2 of ~4.6 children are searched, entry 29)
++      ++n;
++      return;
++    }
++    c.game = game;
+     c.game.doMove(m);
+     if (makes_line < 0 ? c.game.hasLine() : makes_line != 0) {
+       c.lines = c.game.getLegalMoves(c.legal);
+@@ -478,20 +510,43 @@ int32_t Solver::search(const Game &game, const MoveMask &legal, bool lines,
+         order[j] = order[j - 1];
+       order[j] = x;
+     }
++    // A quiet child's Game is built one child ahead of its search: searched
++    // at once, its key() load spans doMove's still-buffered reserve byte and
++    // cannot be forwarded (entry 33)
++    auto build = [&](int32_t k) __attribute__((always_inline)) {
++      Child &c = children[order[k]];
++      if (!c.built) {
++        c.game = game;
++        c.game.doMove(c.move);
++        c.built = true;
++      }
++    };
++    if (n > 0)
++      build(0);
+     // Every child's table line, fetched ahead of its probe (entry 13:
+     // prefetching the first 0 / 2 / 4 / 8 / all children took 66.1 / 66.0 /
+     // 61.8 / 58.7 / 56.5 s at P <= 30)
+     for (int32_t k = 0; k < n; ++k) {
+       uint64_t child_board, child_rest;
+-      children[order[k]].game.key(child_board, child_rest);
++      childKey(board, rest, children[order[k]].move, child_board, child_rest);
+       _mm_prefetch(reinterpret_cast<const char *>(
+                        &table_[mix(child_board, child_rest) & mask_]),
+                    _MM_HINT_T0);
+     }
+     for (int32_t k = 0; k < n; ++k) {
+       Child &c = children[order[k]];
++      if (k + 1 < n)
++        build(k + 1);
+       if (c.replies > kNumMoves) {
+         // hasLine said no line stands: no line search needed (entry 08)
++#ifndef NDEBUG
++        {
++          uint64_t b1, r1, b2, r2;
++          childKey(board, rest, c.move, b1, r1);
++          c.game.key(b2, r2);
++          assert(b1 == b2 && r1 == r2);
++        }
++#endif
+         c.game.getLegalMovesNoLines(c.legal);
+         c.lines = false;
+       }

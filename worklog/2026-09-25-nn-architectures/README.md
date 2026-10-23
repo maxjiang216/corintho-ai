@@ -43,6 +43,7 @@ on fixed data first (supervised), then confirm the best by matches.
 | 30 | [line-making children first](2026-10-22-30-line-making-children-first.md) | Entry 29's branch-free `MoveMask::test` was a wrong diagnosis (no change; the miss is the caller's line test). Building children from `legal & making`, then `legal & ~making`: exact (P <= 27 and P <= 29), cycles x0.88, instructions x0.90, branch misses x0.77. |
 | 31 | [prefetch at child build: not adopted](2026-10-22-31-prefetch-at-build-not-adopted.md) | Exact but +5 to +15% time. Premise wrong: L2-miss stalls are ~0.25% of solver cycles (the table is effectively in cache); entry 29's 18.5% on the probe line is not memory latency. |
 | 32 | [at most 48 legal moves](2026-10-22-32-max-legal-moves.md) | Proof (one direction per adjacent pair; occupied spaces allow <= 1 placement): legal <= 48 - 2|S| + e(S) <= 48, 48 only on the empty board. Solver arrays sized 48: exact, neutral. L1/register picture: 93 stores per node, ports-bound 37%; next ideas: quiet children as moves only, `SpaceInfo` in registers. Entry 31 corrected (prefetch hides latency; it is not absent). |
+| 33 | [quiet children as moves only: not adopted](2026-10-23-33-lazy-children-not-adopted.md) | Exact, but +2-6% cycles despite -7% stores. Cause: store-forward blocks 0.36M -> 8.5M (`key()` reads 6 reserve bytes right after `doMove`'s 1-byte store). Built one ahead: blocks gone, still +5% (instructions +1.4%, entry 30 already skips most quiet builds). |
 
 ## The developer's ideas (2026-09-25), to work through
 
@@ -82,8 +83,9 @@ kept no samples.
   entry. Entry 29 profiled with perf and magic-trace; entry 30 took
   the solver -12% cycles; entry 31: idea 2
   (prefetch at build) slower, premise wrong. Entry 32: max 48 legal
-  moves proven, arrays sized. Next: quiet children as moves only
-  (`childKey`), `SpaceInfo` in registers, branch-free child sort.
+  moves proven, arrays sized. Entry 33: quiet children as moves only
+  not adopted (store-forward blocks; still +5% when built one ahead).
+  Next: `SpaceInfo` in registers, branch-free child sort.
 - No run is going (loop-1 stopped at gen 15; night-1 paused after it4,
   night-2 after it1; solve-27 and solve-0 stopped after gen 5; all
   resumable, all data kept).

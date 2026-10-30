@@ -20,6 +20,7 @@
 #include <utility>
 
 #include "game.h"
+#include "move.h"
 #include "solver.h"
 #include "util.h"
 
@@ -147,7 +148,10 @@ inline std::string checkPosition(const Game &game, int32_t ply) {
     }
   }
 
-  // Every legal move lowers the horizon and changes the key
+  // Every legal move lowers the horizon by exactly what the rules say and
+  // changes the key. A tower move empties one space and keeps the reserves:
+  // P - 1. A placement takes one piece of its type from the mover's reserve
+  // and fills its space if empty: P - 1 on an empty space, P - 2 on a stack.
   uint64_t kb, kr;
   game.key(kb, kr);
   for (int32_t m = 0; m < kNumMoves; ++m) {
@@ -155,8 +159,32 @@ inline std::string checkPosition(const Game &game, int32_t ply) {
       continue;
     Game child = game;
     child.doMove(m);
-    if (child.horizon() >= game.horizon())
-      return "move " + std::to_string(m) + " does not lower horizon" + at;
+    const Move move{m};
+    int32_t drop = 1;
+    if (move.move_type() == Move::MoveType::kPlace) {
+      const int32_t to = move.row_to() * 4 + move.col_to();
+      const bool to_empty = state[4 * to] + state[4 * to + 1] +
+                                state[4 * to + 2] ==
+                            0.0F;
+      drop = to_empty ? 1 : 2;
+    }
+    if (child.horizon() != game.horizon() - drop)
+      return "move " + std::to_string(m) + " lowers horizon by " +
+             std::to_string(game.horizon() - child.horizon()) + ", not " +
+             std::to_string(drop) + at;
+    // The child's state is canonized for the opponent: the mover's reserves
+    // are its entries 3-5
+    float after[kGameStateSize];
+    child.writeGameState(after);
+    for (int32_t t = 0; t < 3; ++t) {
+      const float used = move.move_type() == Move::MoveType::kPlace &&
+                                 move.piece_type() == t
+                             ? 0.25F
+                             : 0.0F;
+      if (after[4 * kBoardSize + 3 + t] != state[4 * kBoardSize + t] - used ||
+          after[4 * kBoardSize + t] != state[4 * kBoardSize + 3 + t])
+        return "move " + std::to_string(m) + " changes reserves wrongly" + at;
+    }
     uint64_t cb, cr;
     child.key(cb, cr);
     if (cb == kb && cr == kr)

@@ -1,0 +1,252 @@
+// Game and solver properties, checked on positions decoded from bytes.
+//
+// Shared by two drivers:
+//   - tests/fuzz/fuzz_game.cpp: libFuzzer, coverage-guided, with ASan/UBSan
+//   - tests/cpp/property_test.cpp: googletest, seeded random bytes (CI)
+//
+// Inputs are bytes, not positions: byte i picks legal move (b % n) at ply i,
+// so every input decodes to a reachable position and a mutation of the input
+// is a small change to the game. Unreachable states would give false failures
+// (see bench/verify.cpp).
+#ifndef FUZZ_PROPERTIES_H
+#define FUZZ_PROPERTIES_H
+
+#include <cstddef>
+#include <cstdint>
+
+#include <bitset>
+#include <map>
+#include <string>
+#include <utility>
+
+#include "game.h"
+#include "solver.h"
+#include "util.h"
+
+namespace props {
+
+/// @brief Positions with a horizon at most this are solved and checked
+/// against minimax: P 11 keeps a fuzz iteration under a few milliseconds
+constexpr int32_t kSolveMaxP = 15;
+
+using Memo = std::map<std::pair<uint64_t, uint64_t>, int32_t>;
+
+/// @brief Plain minimax with memoized exact values: no bounds, no ordering
+/// (as in tests/cpp/solver_test.cpp)
+inline int32_t minimax(const Game &game, Memo &memo) {
+  std::pair<uint64_t, uint64_t> key;
+  game.key(key.first, key.second);
+  const auto found = memo.find(key);
+  if (found != memo.end())
+    return found->second;
+  std::bitset<kNumMoves> legal;
+  const bool lines = game.getLegalMoves(legal);
+  int32_t best = lines ? -1 : 0;
+  if (legal.any()) {
+    best = -2;
+    for (int32_t m = 0; m < kNumMoves; ++m) {
+      if (!legal[m])
+        continue;
+      Game child = game;
+      child.doMove(m);
+      best = std::max(best, -minimax(child, memo));
+    }
+  }
+  memo[key] = best;
+  return best;
+}
+
+/// @brief The position under symmetry k, built the way writeSamples builds
+/// a sample's symmetric copy: from the canonized state, player 0 to move
+inline Game transform(const Game &game, int32_t k) {
+  float state[kGameStateSize];
+  game.writeGameState(state);
+  int32_t board[4 * kBoardSize];
+  for (int32_t j = 0; j < 4 * kBoardSize; ++j)
+    board[j] = state[space_symmetries[k][j / 4] * 4 + j % 4] != 0.0F;
+  int32_t pieces[6];
+  for (int32_t i = 0; i < 6; ++i)
+    pieces[i] = static_cast<int32_t>(state[4 * kBoardSize + i] * 4.0F + 0.5F);
+  return Game{board, 0, pieces};
+}
+
+inline std::bitset<kNumMoves> toBitset(const MoveMask &mask) {
+  std::bitset<kNumMoves> out;
+  forEachMove(mask, [&](int32_t m) { out[m] = true; });
+  return out;
+}
+
+/// @brief Every per-position property; returns "" or a description of the
+/// first failure
+inline std::string checkPosition(const Game &game, int32_t ply) {
+  const std::string at = " at ply " + std::to_string(ply);
+
+  // Differential: bitboard generator vs the frozen reference
+  MoveMask mask;
+  const bool lines = game.getLegalMoves(mask);
+  std::bitset<kNumMoves> legal;
+  const bool lines_bs = game.getLegalMoves(legal);
+  std::bitset<kNumMoves> ref;
+  const bool lines_ref = game.getLegalMovesReference(ref);
+  if (lines != lines_ref || lines_bs != lines_ref)
+    return "lines flag differs from reference" + at;
+  if (legal != ref)
+    return "legal moves differ from reference" + at;
+  if (toBitset(mask) != legal)
+    return "MoveMask and bitset overloads differ" + at;
+
+  // Cheap line test agrees with the generator
+  if (game.hasLine() != lines)
+    return "hasLine() differs from getLegalMoves lines flag" + at;
+
+  // Proven bound: at most 48 legal moves (util.h kMaxLegalMoves)
+  if (static_cast<int32_t>(legal.count()) > kMaxLegalMoves)
+    return "more than kMaxLegalMoves legal moves" + at;
+
+  // Horizon: matches its definition from the public state
+  float state[kGameStateSize];
+  game.writeGameState(state);
+  int32_t p = 0;
+  for (int32_t s = 0; s < kBoardSize; ++s)
+    p += (state[4 * s] + state[4 * s + 1] + state[4 * s + 2]) > 0.0F;
+  int32_t on_board[3] = {};
+  for (int32_t s = 0; s < kBoardSize; ++s)
+    for (int32_t t = 0; t < 3; ++t)
+      on_board[t] += state[4 * s + t] != 0.0F;
+  int32_t reserve[3] = {};
+  for (int32_t i = 0; i < 6; ++i) {
+    const int32_t r =
+        static_cast<int32_t>(state[4 * kBoardSize + i] * 4.0F + 0.5F);
+    p += 2 * r;
+    reserve[i % 3] += r;
+  }
+  if (game.horizon() != p)
+    return "horizon() differs from its definition" + at;
+
+  // Conservation: pieces are never removed, and a space holds at most one
+  // of each type, so each type is on exactly as many spaces as were placed
+  for (int32_t t = 0; t < 3; ++t)
+    if (on_board[t] != 8 - reserve[t])
+      return "piece type " + std::to_string(t) +
+             " on_board != placed" + at;
+
+  // Quiet positions: the line-free fast paths agree with the full generator
+  if (!lines) {
+    MoveMask quiet;
+    game.getLegalMovesNoLines(quiet);
+    if (toBitset(quiet) != legal)
+      return "getLegalMovesNoLines differs" + at;
+    const MoveMask makers = game.lineMakingMoves();
+    for (int32_t m = 0; m < kNumMoves; ++m) {
+      if (!legal[m])
+        continue;
+      Game child = game;
+      child.doMove(m);
+      if (makers.test(m) != child.hasLine())
+        return "lineMakingMoves wrong for move " + std::to_string(m) + at;
+    }
+  }
+
+  // Every legal move lowers the horizon and changes the key
+  uint64_t kb, kr;
+  game.key(kb, kr);
+  for (int32_t m = 0; m < kNumMoves; ++m) {
+    if (!legal[m])
+      continue;
+    Game child = game;
+    child.doMove(m);
+    if (child.horizon() >= game.horizon())
+      return "move " + std::to_string(m) + " does not lower horizon" + at;
+    uint64_t cb, cr;
+    child.key(cb, cr);
+    if (cb == kb && cr == kr)
+      return "move " + std::to_string(m) + " leaves key unchanged" + at;
+  }
+
+  // Metamorphic: the rules commute with all 8 board symmetries
+  for (int32_t k = 0; k < kNumSymmetries; ++k) {
+    const Game sym = transform(game, k);
+    std::bitset<kNumMoves> expected;
+    const bool sym_lines = sym.getLegalMoves(expected);
+    if (sym_lines != lines)
+      return "lines flag not symmetric under " + std::to_string(k) + at;
+    for (int32_t j = 0; j < kNumMoves; ++j)
+      if (expected[j] != legal[move_symmetries[k][j]])
+        return "symmetry " + std::to_string(k) + " move " +
+               std::to_string(j) + " mismatch" + at;
+  }
+  return "";
+}
+
+/// @brief Solver properties for an endgame: exact vs minimax, the same
+/// result with a warm table, and invariant under symmetry
+inline std::string checkSolver(const Game &game, Solver &solver, Memo &memo,
+                               int32_t ply) {
+  const std::string at = " at ply " + std::to_string(ply);
+  solver.clear();
+  const int32_t cold = solver.solve(game, UINT64_MAX);
+  const int32_t exact = minimax(game, memo);
+  if (cold != exact)
+    return "solver " + std::to_string(cold) + " vs minimax " +
+           std::to_string(exact) + at;
+  // Warm table (left over from the cold solve)
+  if (solver.solve(game, UINT64_MAX) != exact)
+    return "solver with warm table changed result" + at;
+  for (int32_t k = 0; k < kNumSymmetries; ++k) {
+    solver.clear();
+    if (solver.solve(transform(game, k), UINT64_MAX) != exact)
+      return "solver result not symmetric under " + std::to_string(k) + at;
+  }
+  return "";
+}
+
+/// @brief Decode bytes into a game and check every position along it
+/// @details Byte 0 picks the mode: odd = quiet, where line-making moves are
+/// skipped while any other move exists. Random play makes a line and ends
+/// long before the solver's horizon (5 solver checks in 200 random games),
+/// quiet play reaches it. Byte i + 1 picks the move at ply i.
+/// @param memo Minimax memo, reusable across inputs (positions are keyed
+/// exactly)
+inline std::string checkInput(const uint8_t *data, size_t size, Solver &solver,
+                              Memo &memo) {
+  if (size == 0)
+    return "";
+  const bool quiet = (data[0] & 1) != 0;
+  ++data;
+  --size;
+  Game game;
+  for (size_t ply = 0;; ++ply) {
+    std::string err = checkPosition(game, static_cast<int32_t>(ply));
+    if (!err.empty())
+      return err;
+    if (game.horizon() <= kSolveMaxP) {
+      err = checkSolver(game, solver, memo, static_cast<int32_t>(ply));
+      if (!err.empty())
+        return err;
+    }
+    if (ply >= size)
+      return "";
+    MoveMask legal;
+    const bool lines = game.getLegalMoves(legal);
+    if (quiet && !lines) {
+      const MoveMask makers = game.lineMakingMoves();
+      const MoveMask rest{legal.lo & ~makers.lo, legal.hi & ~makers.hi};
+      if (rest.any())
+        legal = rest;
+    }
+    const int32_t n = legal.count();
+    if (n == 0)
+      return "";
+    int32_t pick = data[ply] % n;
+    int32_t chosen = -1;
+    forEachMove(legal, [&](int32_t m) {
+      if (pick-- == 0)
+        chosen = m;
+    });
+    game.doMove(chosen);
+  }
+}
+
+}  // namespace props
+
+#endif

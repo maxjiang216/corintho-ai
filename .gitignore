@@ -56,3 +56,4 @@ pipeline/runs/
 pipeline/models/*.pt
 pipeline/models/*.onnx
 pipeline/models/*.mlp
+tests/fuzz/corpus

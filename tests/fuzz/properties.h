@@ -200,18 +200,43 @@ inline std::string checkSolver(const Game &game, Solver &solver, Memo &memo,
   return "";
 }
 
+/// @brief Whether the side to move has a move that wins at once: after it
+/// the opponent has no legal move while a line stands
+inline bool winsAtOnce(const Game &game) {
+  MoveMask legal;
+  game.getLegalMoves(legal);
+  bool wins = false;
+  forEachMove(legal, [&](int32_t m) {
+    if (wins)
+      return;
+    Game child = game;
+    child.doMove(m);
+    MoveMask replies;
+    wins = child.getLegalMoves(replies) && !replies.any();
+  });
+  return wins;
+}
+
+/// @brief How the decoder picks among legal moves (input byte 0, mod 3)
+/// @details Measured over 500 games each (pinned P-core, -O2): random play
+/// has lines standing in 15% of positions but reaches P <= 15 only 0.2
+/// times a game; quiet play (skip line-making moves when another exists)
+/// reaches it 3.3 times a game but has lines in only 3%; safe play (skip
+/// moves the opponent answers with an immediate win) has lines in 19%, at
+/// 0.36 ms a game. Filtering with the solver at a 1k or 10k node cap, or
+/// looking 4 plies ahead, cost 160-1400x as much for no more coverage.
+enum class Mode { kRandom, kQuiet, kSafe };
+
 /// @brief Decode bytes into a game and check every position along it
-/// @details Byte 0 picks the mode: odd = quiet, where line-making moves are
-/// skipped while any other move exists. Random play makes a line and ends
-/// long before the solver's horizon (5 solver checks in 200 random games),
-/// quiet play reaches it. Byte i + 1 picks the move at ply i.
+/// @details Byte 0 picks the Mode, byte i + 1 the move at ply i: a
+/// filtered set of legal moves when the filter leaves any, else all.
 /// @param memo Minimax memo, reusable across inputs (positions are keyed
 /// exactly)
 inline std::string checkInput(const uint8_t *data, size_t size, Solver &solver,
                               Memo &memo) {
   if (size == 0)
     return "";
-  const bool quiet = (data[0] & 1) != 0;
+  const auto mode = static_cast<Mode>(data[0] % 3);
   ++data;
   --size;
   Game game;
@@ -228,12 +253,20 @@ inline std::string checkInput(const uint8_t *data, size_t size, Solver &solver,
       return "";
     MoveMask legal;
     const bool lines = game.getLegalMoves(legal);
-    if (quiet && !lines) {
+    MoveMask keep{};
+    if (mode == Mode::kQuiet && !lines) {
       const MoveMask makers = game.lineMakingMoves();
-      const MoveMask rest{legal.lo & ~makers.lo, legal.hi & ~makers.hi};
-      if (rest.any())
-        legal = rest;
+      keep = MoveMask{legal.lo & ~makers.lo, legal.hi & ~makers.hi};
+    } else if (mode == Mode::kSafe) {
+      forEachMove(legal, [&](int32_t m) {
+        Game child = game;
+        child.doMove(m);
+        if (!winsAtOnce(child))
+          keep.set(m);
+      });
     }
+    if (keep.any())
+      legal = keep;
     const int32_t n = legal.count();
     if (n == 0)
       return "";

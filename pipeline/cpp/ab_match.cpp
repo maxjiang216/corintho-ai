@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "game.h"
+#include "policy_logits.h"
 #include "move.h"
 #include "alphabeta.h"
 #include "small_net.h"
@@ -56,6 +57,8 @@ class AzNet {
     options.SetInterOpNumThreads(1);
     options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
     session_ = std::make_unique<Ort::Session>(env, path.c_str(), options);
+    logits_ = session_->GetOutputNameAllocated(1, Ort::AllocatorWithDefaultOptions{}).get()
+                  == std::string{"policy_logits"};
   }
   void evaluate(const float *states, int32_t rows, float *values,
                 float *probs) {
@@ -68,7 +71,7 @@ class AzNet {
     Ort::Value input = Ort::Value::CreateTensor<uint8_t>(info, in.data(),
                                                          in.size(), shape, 2);
     const char *in_names[] = {"states"};
-    const char *out_names[] = {"value", "policy"};
+    const char *out_names[] = {"value", logits_ ? "policy_logits" : "policy"};
     auto out = session_->Run(Ort::RunOptions{nullptr}, in_names, &input, 1,
                              out_names, 2);
     const float *v = out[0].GetTensorData<float>();
@@ -76,10 +79,14 @@ class AzNet {
     const Ort::Float16_t *p = out[1].GetTensorData<Ort::Float16_t>();
     for (int32_t i = 0; i < rows * kNumMoves; ++i)
       probs[i] = p[i].ToFloat();
+    if (logits_)
+      for (int32_t row = 0; row < rows; ++row)
+        legalPolicyFromLogits(states + row * kGameStateSize, probs + row * kNumMoves);
   }
 
  private:
   std::unique_ptr<Ort::Session> session_;
+  bool logits_ = false;
 };
 
 struct Args {
@@ -103,6 +110,7 @@ struct GameStats {
   int32_t ab_moves{0}, mcts_moves{0}, depth_sum{0};
   double ab_seconds{0}, mcts_seconds{0};
   uint64_t ab_nodes{0};
+  bool solve_capped{false};
 };
 
 }  // namespace
@@ -139,6 +147,7 @@ int main(int argc, char **argv) {
         game.getLegalMoves(legal);
         std::vector<int32_t> moves;
         forEachMove(legal, [&](int32_t m) { moves.push_back(m); });
+        if (moves.empty()) break;
         game.doMove(moves[open_rng() % moves.size()]);
         ++depth;
       }
@@ -159,14 +168,16 @@ int main(int argc, char **argv) {
           st.ab_score = ab_to_move ? mover : 1.0F - mover;
           break;
         }
-        if (game.horizon() <= solve_p) {
+        if (!st.solve_capped && game.horizon() <= solve_p) {
           int32_t r = solver.solve(game, 5000000);
           if (r == Solver::kUnknown)
             r = solver.solve(game, 100000000);
-          const float mover =
-              r == Solver::kUnknown ? 0.5F : (static_cast<float>(r) + 1) / 2;
-          st.ab_score = ab_to_move ? mover : 1.0F - mover;
-          break;
+          if (r != Solver::kUnknown) {
+            const float mover = (static_cast<float>(r) + 1) / 2;
+            st.ab_score = ab_to_move ? mover : 1.0F - mover;
+            break;
+          }
+          st.solve_capped = true;
         }
         int32_t move;
         if (ab_to_move) {
@@ -262,6 +273,11 @@ int main(int argc, char **argv) {
               ab_s / std::max(1, ab_m), depth / std::max(1, ab_m),
               static_cast<double>(nodes) / std::max(1e-9, ab_s) / 1e3,
               mcts_s / std::max(1, mcts_m), mcts_searches);
+  const auto capped = std::count_if(stats.begin(), stats.end(),
+                                    [](const GameStats &s) { return s.solve_capped; });
+  if (capped)
+    std::printf("solver capped twice, played out %zu games\n",
+                static_cast<size_t>(capped));
   std::printf("wall %.0f s\n", since(t0));
 #ifdef AB_PROFILE
   const double cycles = static_cast<double>(prof_total[0] + prof_total[1] +

@@ -4,10 +4,13 @@
 
 #include <algorithm>
 #include <array>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <utility>
 
 #include "mlp.h"
+#include "policy_logits.h"
 #include "onnxruntime_cxx_api.h"
 #include "util.h"
 
@@ -62,6 +65,7 @@ class OrtBackend : public Backend {
       // Its "fp32" is not exact (it allows TF32); fp16 is further off.
       // Operations TensorRT cannot take fall back to the CUDA provider.
       const std::string cache = cacheDir(path);
+      std::filesystem::create_directories(cache);
       OrtTensorRTProviderOptionsV2 *opts = nullptr;
       Ort::ThrowOnError(Ort::GetApi().CreateTensorRTProviderOptions(&opts));
       const std::array<const char *, 8> keys{"device_id",
@@ -95,6 +99,8 @@ class OrtBackend : public Backend {
     options.AppendExecutionProvider_CUDA_V2(*cuda);
     Ort::GetApi().ReleaseCUDAProviderOptions(cuda);
     session_ = std::make_unique<Ort::Session>(env, path.c_str(), options);
+    logits_ = session_->GetOutputNameAllocated(1, Ort::AllocatorWithDefaultOptions{}).get()
+                  == std::string{"policy_logits"};
     pinned_ = std::make_unique<Ort::Allocator>(*session_, pinned_info_);
     // A compact model takes uint8 states (4x the engine's floats) and returns
     // the policy in fp16: 70 + 192 bytes a row cross the bus instead of 664.
@@ -127,7 +133,7 @@ class OrtBackend : public Backend {
       binding.BindInput("states",
                         Ort::Value::CreateTensor<uint8_t>(cpu_info_, in, in_n,
                                                           in_shape.data(), 2));
-      binding.BindOutput("policy",
+      binding.BindOutput(logits_ ? "policy_logits" : "policy",
                          Ort::Value::CreateTensor<Ort::Float16_t>(
                              cpu_info_,
                              static_cast<Ort::Float16_t *>(pinned_policy_),
@@ -138,7 +144,7 @@ class OrtBackend : public Backend {
       binding.BindInput("states",
                         Ort::Value::CreateTensor<float>(cpu_info_, in, in_n,
                                                         in_shape.data(), 2));
-      binding.BindOutput("policy",
+      binding.BindOutput(logits_ ? "policy_logits" : "policy",
                          Ort::Value::CreateTensor<float>(
                              cpu_info_, static_cast<float *>(pinned_policy_),
                              policy_n, policy_shape.data(), 2));
@@ -161,6 +167,9 @@ class OrtBackend : public Backend {
       const auto *p = static_cast<const float *>(pinned_policy_);
       std::copy(p, p + policy_n, probs);
     }
+    if (logits_)
+      for (int32_t row = 0; row < rows; ++row)
+        legalPolicyFromLogits(states + row * kGameStateSize, probs + row * kNumMoves);
   }
 
   ~OrtBackend() override { release(); }
@@ -198,14 +207,26 @@ class OrtBackend : public Backend {
 
   static std::string cacheDir(const std::string &model) {
     const size_t slash = model.find_last_of('/');
+    std::ifstream input(model, std::ios::binary);
+    uint64_t fingerprint = 14695981039346656037ULL;
+    char bytes[16384];
+    while (input.read(bytes, sizeof(bytes)) || input.gcount()) {
+      for (std::streamsize i = 0; i < input.gcount(); ++i) {
+        fingerprint ^= static_cast<unsigned char>(bytes[i]);
+        fingerprint *= 1099511628211ULL;
+      }
+    }
+    if (!input.eof())
+      throw std::runtime_error("Cannot read ONNX model: " + model);
     return (slash == std::string::npos ? std::string{"."}
                                        : model.substr(0, slash)) +
-           "/trt_cache";
+           "/trt_cache/" + std::to_string(fingerprint);
   }
 
   std::unique_ptr<Ort::Session> session_;
   std::string path_;
   TensorRt trt_;
+  bool logits_ = false;
   // Pinned buffers come from ORT's CudaPinned allocator but are bound as
   // plain CPU tensors: binding them as CudaPinned made ORT's CUDA provider
   // attempt a copy onto the same address. CUDA recognises page-locked memory

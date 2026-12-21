@@ -70,7 +70,8 @@ print(f\"{w / max(1, g - d):.3f} ({w}-{d}-{g - w - d})\")"; }
 # Iteration 0: the supervised network trained on runs/full-2
 if [ ! -f "$R/it0/model.onnx" ]; then
   mkdir -p "$R/it0"
-  $PY arch/export.py "$INIT" "$R/it0/model.onnx" > "$R/it0/export.log" 2>&1
+  $PY arch/export.py "$INIT" "$R/it0/model.onnx.tmp" > "$R/it0/export.log" 2>&1
+  mv "$R/it0/model.onnx.tmp" "$R/it0/model.onnx"
   log "it0: exported $INIT"
 fi
 
@@ -106,9 +107,10 @@ for i in $(seq 1 "$ITERS"); do
   fi
   # 3. train from scratch
   if [ ! -f "$C/net.pt" ]; then
-    $PY arch/sup.py --data "$C/data.npz" --model res --width "$WIDTH" \
+    $PY arch/sup.py --data "$C/data.npz" --val-fraction 0.02 --model res --width "$WIDTH" \
       --depth "$DEPTH" --block post --lr 3.2e-2 --mask --epochs "$EPOCHS" \
-      --tag net --models "$C" --out "$C/result.jsonl" > "$C/train.log" 2>&1
+      --tag net.tmp --models "$C" --out "$C/result.jsonl" > "$C/train.log" 2>&1
+    mv "$C/net.tmp.pt" "$C/net.pt"
     log "it$i: trained: $(grep 'epoch' "$C/train.log" | tail -1)"
   fi
   # 4. export and matches (for the record)

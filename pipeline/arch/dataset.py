@@ -10,12 +10,16 @@ and line spaces, and checks that every move the search visited is legal.
 
 Arrays: states uint8 [n, 70] (4x the network input), values float32 [n],
 policies float16 [n, 96], legal packed uint8 [n, 12], lines uint16 [n, 3],
-source int8 [n] (index of the samples directory).
+source int8 [n] (index of the samples directory), game_key uint64 [n],
+policy_visits int32 [n] (positive for visit targets, 0 for chosen moves,
+-1 for legacy data), and exact bool [n] for verified solver labels.
 """
 import argparse
+from pathlib import Path
 
 import numpy as np
 from features import features, symmetries
+from replay_split import game_keys
 
 CHUNK = 100_000  # positions per check
 
@@ -100,6 +104,14 @@ def main():
     parts = []
     for i, d in enumerate(dirs):
         part = load(d, sym_state, sym_move)
+        states = part[0]
+        games = game_keys(states, sym_state)
+        metadata_path = Path(d) / "targets.npy"
+        targets = (np.load(metadata_path) if metadata_path.is_file()
+                   else np.full((len(states), 2), [-1, 0], dtype=np.float32))
+        if targets.shape != (len(states), 2):
+            raise ValueError(f"{metadata_path}: expected one metadata row per position")
+        part = (*part, games, targets[:, 0].astype(np.int32), targets[:, 1].astype(bool))
         if a.keep < 1.0:
             rng = np.random.default_rng([a.seed, i])
             n = len(part[0])
@@ -112,7 +124,8 @@ def main():
     source = np.concatenate(
         [np.full(len(p[0]), i, np.int8) for i, p in enumerate(parts)]
     )
-    names = ("states", "values", "policies", "legal", "lines")
+    names = ("states", "values", "policies", "legal", "lines",
+             "game_key", "policy_visits", "exact")
     arrays = {
         k: np.concatenate([p[i] for p in parts]) for i, k in enumerate(names)
     }

@@ -157,20 +157,22 @@ TEST(TrainerTest, FullGameTesting) {
           std::uniform_real_distribution<float> prob_dist(0.0, 1.0);
           std::uniform_real_distribution<float> eval_dist(-1.0, 1.0);
           int32_t to_play = 0;
-          while (!trainer.doIteration(eval, probs, to_play)) {
-            EXPECT_TRUE(trainer.num_requests(to_play) <=
-                        num_games * searches_per_eval);
-            if (trainer.num_requests(to_play) == 0) {
-              to_play = 1 - to_play;
-              continue;
-            }
-            trainer.writeRequests(game_states, to_play);
-            for (int32_t i = 0; i < trainer.num_requests(to_play); ++i) {
-              for (int32_t j = 0; j < kNumMoves; ++j) {
-                probs[i * kNumMoves + j] = prob_dist(generator);
+          while (true) {
+            const int32_t requests = trainer.num_requests(to_play);
+            ASSERT_LE(requests, num_games * searches_per_eval);
+            if (requests > 0) {
+              trainer.writeRequests(game_states, to_play);
+              for (int32_t i = 0; i < requests; ++i) {
+                for (int32_t j = 0; j < kNumMoves; ++j) {
+                  probs[i * kNumMoves + j] = prob_dist(generator);
+                }
+                eval[i] = eval_dist(generator);
               }
-              eval[i] = eval_dist(generator);
             }
+            if (trainer.doIteration(eval, probs, to_play))
+              break;
+            if (trainer.num_requests(to_play) == 0)
+              to_play = 1 - to_play;
           }
           EXPECT_TRUE(trainer.num_samples() == 0);
         }

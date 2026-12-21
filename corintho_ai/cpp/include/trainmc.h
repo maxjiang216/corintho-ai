@@ -77,7 +77,8 @@ class TrainMC {
   /// game state and probability samples for training.
   /// @return The ID of the best move
   int32_t chooseMove(float game_state[kGameStateSize] = nullptr,
-                     float prob_sample[kNumMoves] = nullptr) noexcept;
+                     float prob_sample[kNumMoves] = nullptr,
+                     int32_t *visit_count = nullptr) noexcept;
   /// @brief Do an iteration of searches
   /// @param eval The evaluations for the positions requested.
   /// For the first search, this is nullptr
@@ -133,9 +134,9 @@ class TrainMC {
   int32_t chooseMoveLostDrawn(float prob_sample[kNumMoves]) noexcept;
   /// @brief Choose a move for the opening moves
   /// @details Temperate is 1.
-  int32_t chooseMoveOpening(float prob_sample[kNumMoves]) noexcept;
+  int32_t chooseMoveOpening() noexcept;
   /// @brief Choose a move for the standard case
-  int32_t chooseMoveNormal(float prob_sample[kNumMoves]) noexcept;
+  int32_t chooseMoveNormal() noexcept;
   /// @brief Move down the Monte Carlo search tree
   /// @details This occurs when we choose a move.
   void moveDown(Node *prev) noexcept;

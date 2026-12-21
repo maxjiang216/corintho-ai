@@ -700,7 +700,7 @@ function getRulesPages() {
         <a href="${refUrl}" target="_blank" rel="noopener noreferrer">Games of Towers — Corintho</a>.</p>
         <h3>Board &amp; pieces</h3>
         <p>Play is on a <strong>4×4</strong> board. A <strong>stack</strong> can contain bases, columns, and capitals.
-        A column or capital may sit only on a base or another column. A base cannot be placed on top of anything.
+        Any piece can be placed on an empty cell. On an occupied cell, a column goes on a base and a capital goes on a column.
         The <strong>top piece</strong> of a stack defines its type (base, column, or capital).</p>
         <p><strong>Setup:</strong> each player starts with <strong>four bases, four columns, and four capitals</strong> in reserve.</p>
       `,
@@ -715,13 +715,13 @@ function getRulesPages() {
           Stacks cannot be split.</li>
         </ul>
         <p><strong>Controls:</strong> click a piece in <strong>Your Reserves</strong> or a stack on the board to select it, then click a highlighted cell to place or move. Press <strong>Escape</strong> to clear selection.</p>
-        <p><strong>Freeze:</strong> the stack you <em>just created</em> may not be moved on your <em>next</em> turn (shown with an amber tint on the board).</p>
+        <p><strong>Freeze:</strong> the destination stack is frozen for the opponent’s immediate reply and cannot be moved or covered (shown with an amber tint on the board).</p>
       `,
     },
     {
       title: "Goal",
       content: `
-        <p>You win by completing a <strong>stable line of three</strong> stacks in a row (orthogonal), where all three stacks are of the
+        <p>You win by completing a <strong>stable line of three or four</strong> stacks in an orthogonal or diagonal row, where all three stacks are of the
         <strong>same type</strong> (same top piece).</p>
         <p>A line is <strong>stable</strong> if your opponent cannot break it on their immediate next turn — for example by undoing the threat,
         extending to four in a row, or changing the type of one of the three stacks in the line. (See the worked example on the

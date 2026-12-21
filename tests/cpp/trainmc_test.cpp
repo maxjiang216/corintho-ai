@@ -150,3 +150,36 @@ TEST(TrainMCTest, FullGame) {
     EXPECT_TRUE(trainmc.done());
   }
 }
+TEST(TrainMCTest, BacksUpExactResultsFromTheMoversPerspective) {
+  Game game;
+  for (int32_t move : {62, 63, 74, 75, 22, 23, 90, 91, 22, 23, 52, 69,
+                       68, 57, 85, 49, 61, 37, 84, 80, 69, 76, 50, 74,
+                       67, 59, 26, 90, 17, 88}) {
+    game.doMove(move);
+  }
+  for (int32_t horizon : {0, 48}) {
+    Game position = game;
+    for (float expected : {-1.0F, 1.0F}) {
+      std::mt19937 generator(42);
+      float state[kGameStateSize], value = 0.0F, policy[kNumMoves] = {};
+      TrainMC search(&generator, state, 16, 1, 3, 0, true);
+      search.createRoot(position, 30);
+      search.set_node_solver(horizon, 5000);
+      ASSERT_FALSE(search.doIteration());
+      while (!search.doIteration(&value, policy)) {}
+      EXPECT_EQ(search.eval(), expected);
+      if (expected < 0)
+        position.doMove(92);
+    }
+  }
+}
+
+TEST(TrainMCTest, FreshRootAndZeroLegalMass) {
+  std::mt19937 generator(42);
+  float state[kGameStateSize], value = 0.25F, policy[kNumMoves] = {};
+  TrainMC search(&generator, state, 1, 1, 3, 0, true);
+  ASSERT_FALSE(search.doIteration());
+  ASSERT_TRUE(search.doIteration(&value, policy));
+  EXPECT_EQ(search.eval(), value);
+  EXPECT_FLOAT_EQ(search.root()->probability(0), 1.0F / 48);
+}

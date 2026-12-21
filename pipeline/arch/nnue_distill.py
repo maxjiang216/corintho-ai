@@ -3,8 +3,8 @@ alpha-beta engine (worklog 2026-09-25-nn-architectures, entry 21).
 
     python arch/nnue_distill.py targets OUT.npz TEACHER.pt DATA.npz [...]
         Every position of the DATA files with its target: the exact value
-        stored in the data at P <= 27 (runs made with --relabel-p 27), else
-        the teacher network's value.
+        explicitly marked in the data at P <= 27, else the teacher network's
+        value. Legacy files without provenance use teacher values throughout.
     python arch/nnue_distill.py testset OUT.npz TEACHER.pt DATA.npz \
             EXACT.tsv EXACT_IDX.npy
         A held-out set: the teacher's value of every position, the stored
@@ -70,18 +70,20 @@ def teacher_values(path, states, batch=65536):
 
 
 def targets(a):
-    states, values = [], []
+    states, values, verified = [], [], []
     for p in a.data:
         z = np.load(p)
         states.append(z["states"])
         values.append(z["values"])
+        verified.append(z["exact"] if "exact" in z else np.zeros(len(z["values"]), dtype=bool))
     states, values = np.concatenate(states), np.concatenate(values)
     teacher = teacher_values(a.teacher, states)
     p = horizon(states)
-    target = np.where(p <= SOLVE_P, values, teacher).astype(np.float32)
+    exact = np.concatenate(verified) & (p <= SOLVE_P)
+    target = np.where(exact, values, teacher).astype(np.float32)
     np.savez(a.out, states=states, target=target, horizon=p)
     print(
-        f"{a.out}: {len(states):,} positions, {np.mean(p <= SOLVE_P):.1%} "
+        f"{a.out}: {len(states):,} positions, {np.mean(exact):.1%} "
         f"with exact targets"
     )
 

@@ -3,9 +3,8 @@
     python arch/export.py runs/sup/models/s4_512x4.pt OUT.onnx
 
 Compact interface (model.CompactIo): uint8 states in, fp32 value [N, 1] and
-fp16 policy [N, 96] out. The policy is a softmax over all 96 moves; the
-search keeps only legal moves and renormalizes, which for a model trained
-with masking is exactly its masked distribution. Only models without extra
+fp16 policy logits [N, 96] out. The driver applies a stable softmax
+over the legal moves in fp32. Only models without extra
 inputs (--lines, --legal-input) can be exported: the driver sends the 70
 state inputs only.
 """
@@ -21,14 +20,14 @@ import model as M  # noqa: E402
 import sup  # noqa: E402
 
 
-class Probabilities(nn.Module):
+class ValueAndLogits(nn.Module):
     def __init__(self, net):
         super().__init__()
         self.net = net
 
     def forward(self, x):
         value, logits = self.net(x)
-        return value.unsqueeze(1), torch.softmax(logits, 1)
+        return value.unsqueeze(1), logits
 
 
 def load(path):
@@ -46,14 +45,14 @@ def load(path):
 
 
 def main():
-    net = M.CompactIo(Probabilities(load(sys.argv[1]))).eval()
+    net = M.CompactIo(ValueAndLogits(load(sys.argv[1]))).eval()
     torch.onnx.export(
         net,
         (torch.zeros(16, 70, dtype=torch.uint8),),
         sys.argv[2],
         input_names=["states"],
-        output_names=["value", "policy"],
-        dynamic_axes={k: {0: "n"} for k in ("states", "value", "policy")},
+        output_names=["value", "policy_logits"],
+        dynamic_axes={k: {0: "n"} for k in ("states", "value", "policy_logits")},
         opset_version=17,
         dynamo=False,
     )

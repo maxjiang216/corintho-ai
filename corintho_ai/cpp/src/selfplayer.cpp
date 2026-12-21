@@ -98,7 +98,7 @@ void SelfPlayer::set_to_eval(float *to_eval) noexcept {
 }
 
 void SelfPlayer::writeSamples(float *game_states, float *eval_samples,
-                              float *prob_samples) const noexcept {
+                              float *prob_samples, float *metadata) const noexcept {
   assert(game_states != nullptr);
   assert(eval_samples != nullptr);
   assert(prob_samples != nullptr);
@@ -111,6 +111,11 @@ void SelfPlayer::writeSamples(float *game_states, float *eval_samples,
     // An exact label where relabelling gave one (entry 20)
     const float label =
         labels_.empty() || std::isnan(labels_[i]) ? evaluation : labels_[i];
+    if (metadata != nullptr) {
+      metadata[2 * i] = static_cast<float>(samples_[i].visits);
+      metadata[2 * i + 1] = (!labels_.empty() && !std::isnan(labels_[i]) &&
+                            exact_relabel_from_ <= i) ? 1.0F : 0.0F;
+    }
     // Apply symmetries
     // The first symmetry is the identity, which is a bit inefficient but
     // makes the code simpler
@@ -184,6 +189,7 @@ void SelfPlayer::finalizeRelabel() {
   // Before the first solved position, its value flipped back: the result
   // had both sides played perfectly from there
   const auto first = static_cast<size_t>(relabel_jobs_.front().first);
+  exact_relabel_from_ = static_cast<int32_t>(first);
   if (!std::isnan(labels_[first]))
     for (size_t i = first; i-- > 0;)
       labels_[i] = -labels_[i + 1];
@@ -215,7 +221,11 @@ bool SelfPlayer::finalize() {
     r = SolverPool::wait(*solve_job_);
   }
   const bool known = r != Solver::kUnknown;
-  adjudicate(known ? r : 0, solve_job_->game.horizon(),
+  if (!known) {
+    solve_job_.reset();
+    return false;
+  }
+  adjudicate(r, solve_job_->game.horizon(),
              proven_value_ != Solver::kUnknown ? "PROVEN" : "SOLVED");
   // The solved line's positions become samples like any other (entry 19):
   // the network still evaluates positions below the solve horizon inside
@@ -400,9 +410,10 @@ int32_t SelfPlayer::chooseMove() {
   if (!testing_) {
     std::array<float, kGameStateSize> game_state;
     std::array<float, kNumMoves> prob_sample;
-    int32_t choice = players_[tree(to_play_)].chooseMove(game_state.data(),
-                                                         prob_sample.data());
-    samples_.emplace_back(game_state, prob_sample);
+    int32_t visits = 0;
+    int32_t choice = players_[tree(to_play_)].chooseMove(
+        game_state.data(), prob_sample.data(), &visits);
+    samples_.emplace_back(game_state, prob_sample, visits);
     return choice;
   }
   return players_[tree(to_play_)].chooseMove();

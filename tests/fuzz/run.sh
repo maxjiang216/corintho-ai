@@ -16,7 +16,7 @@ SAN=${SAN:-fuzzer,address,undefined}
 "$CXX" -std=c++17 -g -O1 -fno-omit-frame-pointer -fopenmp \
   -fsanitize="$SAN" -fno-sanitize-recover=undefined \
   -I"$root/corintho_ai/cpp/include" -I"$root/gsl/include" \
-  "$here/fuzz_game.cpp" "$src"/{util,move,game,game_reference,solver}.cpp \
+  "$here/fuzz_game.cpp" "$src"/{util,move,game,game_reference,solver,node,trainmc}.cpp \
   -o "$out/fuzz_game"
 
 if [[ $# -gt 0 && -f $1 ]]; then

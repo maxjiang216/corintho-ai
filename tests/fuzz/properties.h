@@ -18,10 +18,13 @@
 #include <map>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "game.h"
 #include "move.h"
+#include "node.h"
 #include "solver.h"
+#include "trainmc.h"
 #include "util.h"
 
 namespace props {
@@ -225,6 +228,177 @@ inline std::string checkSolver(const Game &game, Solver &solver, Memo &memo,
     if (solver.solve(transform(game, k), UINT64_MAX) != exact)
       return "solver result not symmetric under " + std::to_string(k) + at;
   }
+
+  // After a win, the table's move is the winning move the solve proved
+  solver.clear();
+  solver.solve(game, UINT64_MAX);
+  const uint64_t full_nodes = solver.nodes();
+  if (exact == 1) {
+    const int32_t m = solver.tableMove(game);
+    std::bitset<kNumMoves> legal;
+    game.getLegalMoves(legal);
+    if (m < 0 || !legal[m])
+      return "won, but tableMove " + std::to_string(m) + " is not legal" + at;
+    Game child = game;
+    child.doMove(m);
+    if (minimax(child, memo) != -1)
+      return "won, but tableMove " + std::to_string(m) + " does not win" + at;
+  }
+
+  // A capped solve that gives up must leave nothing wrong in the table, and
+  // one that answers must answer exactly
+  const uint64_t caps[] = {1, 2, 7, full_nodes / 3, full_nodes / 2,
+                           full_nodes - 1};
+  for (const uint64_t cap : caps) {
+    if (cap == 0)
+      continue;
+    solver.clear();
+    const int32_t capped = solver.solve(game, cap);
+    if (capped != Solver::kUnknown && capped != exact)
+      return "capped solve (" + std::to_string(cap) + " nodes) answered " +
+             std::to_string(capped) + ", exact " + std::to_string(exact) + at;
+    if (solver.solve(game, UINT64_MAX) != exact)
+      return "solve after a capped solve (" + std::to_string(cap) +
+             " nodes) is wrong" + at;
+  }
+
+  // playOut: a legal line, every step valued exactly, ending the game
+  std::vector<Solver::LineStep> line;
+  solver.clear();
+  if (!solver.playOut(game, UINT64_MAX, line))
+    return "playOut failed without a node cap" + at;
+  Game cur = game;
+  int32_t expect = exact;
+  for (size_t i = 0; i < line.size(); ++i) {
+    const std::string step = " (playOut step " + std::to_string(i) + ")";
+    uint64_t ab, ar, bb, br;
+    line[i].game.key(ab, ar);
+    cur.key(bb, br);
+    if (ab != bb || ar != br)
+      return "playOut step is not the position reached" + step + at;
+    if (line[i].value != expect || minimax(cur, memo) != expect)
+      return "playOut value " + std::to_string(line[i].value) +
+             ", expected " + std::to_string(expect) + step + at;
+    std::bitset<kNumMoves> legal;
+    cur.getLegalMoves(legal);
+    if (line[i].move < 0 || !legal[line[i].move])
+      return "playOut move is not legal" + step + at;
+    cur.doMove(line[i].move);
+    if (minimax(cur, memo) != -expect)
+      return "playOut move gives up the value" + step + at;
+    expect = -expect;
+  }
+  std::bitset<kNumMoves> last;
+  const bool last_lines = cur.getLegalMoves(last);
+  if (last.any())
+    return "playOut line does not end the game" + at;
+  if ((last_lines ? -1 : 0) != expect)
+    return "playOut line ends in the wrong result" + at;
+  return "";
+}
+
+/// @brief Positions with a horizon at most this get an MCTS search whose
+/// tree is checked node by node
+constexpr int32_t kSearchMaxP = 20;
+
+/// @brief The exact value of a position for the side to move, or
+/// Solver::kUnknown: minimax where it is cheap, else the solver (which
+/// checkSolver holds to minimax)
+inline int32_t exactValue(const Game &game, Solver &solver, Memo &memo) {
+  if (game.horizon() <= kSolveMaxP)
+    return minimax(game, memo);
+  solver.clear();
+  return solver.solve(game, 2000000);
+}
+
+/// @brief MCTS properties: search from the position with random network
+/// outputs, then walk the whole tree. Every child is its parent after the
+/// edge's move, terminal() agrees with the rules, and every known result
+/// (terminal or deduced) is the exact value.
+/// @param seed Drives the random evaluations and whether the node solver
+/// (entry 15) is on
+inline std::string checkSearch(const Game &game, uint32_t seed, Solver &solver,
+                               Memo &memo, int32_t ply) {
+  const std::string at = " at ply " + std::to_string(ply);
+  std::bitset<kNumMoves> root_legal;
+  game.getLegalMoves(root_legal);
+  if (root_legal.none())
+    return "";  // TrainMC is never given a finished game
+  std::mt19937 rng{seed};
+  constexpr int32_t kBatch = 4;
+  float to_eval[kBatch * kGameStateSize];
+  // The web app constructor: the position as its canonized state, player 0
+  float state[kGameStateSize];
+  game.writeGameState(state);
+  int32_t board[4 * kBoardSize];
+  for (int32_t j = 0; j < 4 * kBoardSize; ++j)
+    board[j] = state[j] != 0.0F;
+  int32_t pieces[6];
+  for (int32_t i = 0; i < 6; ++i)
+    pieces[i] = static_cast<int32_t>(state[4 * kBoardSize + i] * 4.0F + 0.5F);
+  TrainMC mc{&rng, to_eval, 200, kBatch, 1.0F, 0.25F, board, 0, pieces};
+  if ((seed & 1) != 0)
+    mc.set_node_solver(kSolveMaxP, 100000);
+  std::uniform_real_distribution<float> unit(0.0F, 1.0F);
+  float eval[kBatch];
+  float probs[kBatch * kNumMoves];
+  bool done = mc.doIteration(nullptr, nullptr);
+  for (int32_t guard = 0; !done && guard < 10000; ++guard) {
+    const int32_t n = mc.num_requests();
+    for (int32_t i = 0; i < n; ++i)
+      eval[i] = 2.0F * unit(rng) - 1.0F;
+    for (int32_t i = 0; i < n; ++i) {
+      float sum = 0.0F;
+      for (int32_t j = 0; j < kNumMoves; ++j)
+        sum += probs[i * kNumMoves + j] = unit(rng);
+      for (int32_t j = 0; j < kNumMoves; ++j)
+        probs[i * kNumMoves + j] /= sum;
+    }
+    done = mc.doIteration(eval, probs);
+  }
+  if (!done)
+    return "search did not finish in 10000 iterations" + at;
+
+  std::vector<const Node *> stack{mc.root()};
+  while (!stack.empty()) {
+    const Node *node = stack.back();
+    stack.pop_back();
+    const Game &g = node->get_game();
+    const std::string where = " (node depth " +
+                              std::to_string(node->depth()) + ")" + at;
+    std::bitset<kNumMoves> legal;
+    const bool lines = g.getLegalMoves(legal);
+    if (node->terminal() != legal.none())
+      return "terminal() disagrees with the rules" + where;
+    if (legal.none() && node->result() != (lines ? kResultLoss : kResultDraw))
+      return "terminal result " + std::to_string(node->result()) +
+             " is wrong" + where;
+    if (node->known()) {
+      const int32_t v = exactValue(g, solver, memo);
+      const int32_t claimed = node->won() ? 1 : node->lost() ? -1 : 0;
+      if (v != Solver::kUnknown && v != claimed)
+        return "node claims " + std::to_string(claimed) + " (result " +
+               std::to_string(node->result()) + "), exact " +
+               std::to_string(v) + where;
+    }
+    for (const Node *c = node->first_child(); c != nullptr;
+         c = c->next_sibling()) {
+      if (c->parent() != node)
+        return "child's parent pointer is wrong" + where;
+      const int32_t m = c->child_id();  // the move ID, not an edge index
+      if (!legal[m])
+        return "child edge move " + std::to_string(m) + " is illegal" + where;
+      Game expect = g;
+      expect.doMove(m);
+      uint64_t eb, er, cb, cr;
+      expect.key(eb, er);
+      c->get_game().key(cb, cr);
+      if (eb != cb || er != cr)
+        return "child is not its parent after move " + std::to_string(m) +
+               where;
+      stack.push_back(c);
+    }
+  }
   return "";
 }
 
@@ -255,13 +429,14 @@ inline bool winsAtOnce(const Game &game) {
 /// looking 4 plies ahead, cost 160-1400x as much for no more coverage.
 enum class Mode { kRandom, kQuiet, kSafe };
 
-/// @brief Decode bytes into a game and check every position along it
+/// @brief Decode bytes into a game, calling check(game, ply, byte) on every
+/// position along it until one returns an error
 /// @details Byte 0 picks the Mode, byte i + 1 the move at ply i: a
 /// filtered set of legal moves when the filter leaves any, else all.
-/// @param memo Minimax memo, reusable across inputs (positions are keyed
-/// exactly)
-inline std::string checkInput(const uint8_t *data, size_t size, Solver &solver,
-                              Memo &memo) {
+/// `byte` is the input byte for this ply (its index when past the end), a
+/// seed for checks that need randomness.
+template <typename F>
+std::string walkInput(const uint8_t *data, size_t size, F check) {
   if (size == 0)
     return "";
   const auto mode = static_cast<Mode>(data[0] % 3);
@@ -269,14 +444,11 @@ inline std::string checkInput(const uint8_t *data, size_t size, Solver &solver,
   --size;
   Game game;
   for (size_t ply = 0;; ++ply) {
-    std::string err = checkPosition(game, static_cast<int32_t>(ply));
+    const uint32_t byte =
+        ply < size ? data[ply] : static_cast<uint32_t>(ply);
+    const std::string err = check(game, static_cast<int32_t>(ply), byte);
     if (!err.empty())
       return err;
-    if (game.horizon() <= kSolveMaxP) {
-      err = checkSolver(game, solver, memo, static_cast<int32_t>(ply));
-      if (!err.empty())
-        return err;
-    }
     if (ply >= size)
       return "";
     MoveMask legal;
@@ -306,6 +478,23 @@ inline std::string checkInput(const uint8_t *data, size_t size, Solver &solver,
     });
     game.doMove(chosen);
   }
+}
+
+/// @brief Every rules, solver and MCTS property along the decoded game
+/// @param memo Minimax memo, reusable across inputs (positions are keyed
+/// exactly)
+inline std::string checkInput(const uint8_t *data, size_t size, Solver &solver,
+                              Memo &memo) {
+  return walkInput(data, size, [&](const Game &game, int32_t ply,
+                                   uint32_t byte) {
+    std::string err = checkPosition(game, ply);
+    if (err.empty() && game.horizon() <= kSolveMaxP)
+      err = checkSolver(game, solver, memo, ply);
+    if (err.empty() && game.horizon() <= kSearchMaxP)
+      err = checkSearch(game, byte * 2654435761U + static_cast<uint32_t>(ply),
+                        solver, memo, ply);
+    return err;
+  });
 }
 
 }  // namespace props

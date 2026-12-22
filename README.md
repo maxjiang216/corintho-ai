@@ -16,6 +16,19 @@ pip install tf2onnx
 bash scripts/bash/convert_model.sh
 ```
 
+## Current models and where to look
+
+[MODELS.md](MODELS.md) names the strongest networks, how strong they measured, and what to do next.
+
+| Path | Contents |
+|---|---|
+| `corintho_ai/cpp/` | Rules, MCTS and exact endgame solver (C++) |
+| `pipeline/` | Current training: GPU self-play, alpha-beta engine and its small network |
+| `corintho_ai/python/`, `corintho_ai/rating/` | The original Cython/Keras training and rating code |
+| `bench/` | Benchmarks and profiles |
+| `tests/` | Unit tests and fuzzers |
+| `worklog/` | Every experiment, in order, including the ones that failed |
+
 # Technologies Used
  - C++ (Monte Carlo search tree & game logic)
  - Keras/Tensorflow (neural network architecture & training)

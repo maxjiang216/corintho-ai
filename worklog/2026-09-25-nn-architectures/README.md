@@ -44,6 +44,7 @@ on fixed data first (supervised), then confirm the best by matches.
 | 31 | [prefetch at child build: not adopted](2026-10-22-31-prefetch-at-build-not-adopted.md) | Exact but +5 to +15% time. Premise wrong: L2-miss stalls are ~0.25% of solver cycles (the table is effectively in cache); entry 29's 18.5% on the probe line is not memory latency. |
 | 32 | [at most 48 legal moves](2026-10-22-32-max-legal-moves.md) | Proof (one direction per adjacent pair; occupied spaces allow <= 1 placement): legal <= 48 - 2|S| + e(S) <= 48, 48 only on the empty board. Solver arrays sized 48: exact, neutral. L1/register picture: 93 stores per node, ports-bound 37%; next ideas: quiet children as moves only, `SpaceInfo` in registers. Entry 31 corrected (prefetch hides latency; it is not absent). |
 | 33 | [quiet children as moves only: not adopted](2026-10-23-33-lazy-children-not-adopted.md) | Exact, but +2-6% cycles despite -7% stores. Cause: store-forward blocks 0.36M -> 8.5M (`key()` reads 6 reserve bytes right after `doMove`'s 1-byte store). Built one ahead: blocks gone, still +5% (instructions +1.4%, entry 30 already skips most quiet builds). |
+| 34 | [weight-level analysis of the AB network](2026-11-15-34-nnue-weight-analysis.md) | gen 44: 88% sparse L1, not symmetry-invariant (8-copy average −6% MSE); auto-interp finds units per capital diagonal and last-move square. Supervised: line-shape inputs −9% (= h512), tactical inputs −16 to −22% (root positions; leaf test and match pending). |
 
 ## The developer's ideas (2026-09-25), to work through
 
@@ -76,6 +77,13 @@ kept no samples.
 
 ## Where to resume
 
+- **2026-12-22, start here:** [MODELS.md](../../MODELS.md) has the current
+  best networks and the ordered next steps. The
+  [AlphaZero audit](../AZ-CORRECTNESS-AUDIT.md) found that MCTS test matches
+  used the wrong network's evaluations. **Do not rely on the AZ-vs-AZ match
+  results in entries 04-20** until they are replayed with the fixed driver.
+  The items below are older history.
+
 - **2026-10-22 (entry 28):** work continues on `perf/on-main`, cut from
   #172 with entry 27's engine work and the CUDA-graph training step
   carried over. Still on `backup/clever-babbage-2026-10-22` only: the
@@ -86,7 +94,17 @@ kept no samples.
   moves proven, arrays sized. Entry 33: quiet children as moves only
   not adopted (store-forward blocks; still +5% when built one ahead).
   Next: `SpaceInfo` in registers, branch-free child sort.
-- No run is going (loop-1 stopped at gen 15; night-1 paused after it4,
+- **2026-10-30, fuzzing (`tests/fuzz/`):**
+  15-minute runs, 4 workers each, ASan + UBSan, both clean:
+  `fuzz-game-1` (rules, solver incl. capped solves / tableMove / playOut,
+  MCTS tree results) 670k inputs; `fuzz-ab-1` (alpha-beta: legal move,
+  sound forced results, true mate distances) only 1.6k inputs (AB under
+  ASan ~0.45 inputs/s/worker; run it without sanitizers). Worker logs in
+  `build/fuzz/logs-2026-10-30/` (libFuzzer `-jobs` writes `fuzz-N.log` to
+  the cwd: give each run its own). Next: training-sample properties
+  (`writeSamples`: symmetric copies, value labels), AB unsanitized, TSan,
+  Hypothesis on the Python side.
+- No training run is going (loop-1 stopped at gen 15; night-1 paused after it4,
   night-2 after it1; solve-27 and solve-0 stopped after gen 5; all
   resumable, all data kept).
 - Entries 19-20: solver playout (`SOLVE_P=27`) and exact relabelling
@@ -105,11 +123,8 @@ kept no samples.
 - Open (entry 15): the network gets no data at P <= 27 but still evaluates
   search leaves at P 18-27 (value-only solver-labelled samples, or measure
   its error there first); shortest-win / longest-loss lines if ever needed.
-- Paired training run going (`arch/paired_loop.sh`): solve-27 vs solve-0 from
-  night-2 it1, alternating generations to 20 each. Compare gen_N networks
-  with paired matches.
 - `--shared-tree 1` (entry 17) is built and checked but off; loop.sh does
   not pass it. Next: its own paired training run.
 - Parked: graph search (6% of rows, entry 17), evaluation cache, symmetry
   variance, solver SIMD, NNUE move ordering, proof-number search.
-- The symmetry fix `873988e` should reach `main` (small PR).
+- The symmetry fix `873988e` reached `main` with #169.

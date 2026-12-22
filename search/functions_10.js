@@ -1,8 +1,8 @@
 var searchData=
 [
-  ['score_0',['score',['../classSelfPlayer.html#af66611ac4f38d1094e6b016ea47d378c',1,'SelfPlayer::score()'],['../classMatch.html#ac9a242079623d439a8b11550b3760ed4',1,'Match::score()'],['../classTrainer.html#acf184a040a7ded72f4bf9ab32efa36e8',1,'Trainer::score()']]],
+  ['score_0',['score',['../classMatch.html#ac9a242079623d439a8b11550b3760ed4',1,'Match::score()'],['../classSelfPlayer.html#af66611ac4f38d1094e6b016ea47d378c',1,'SelfPlayer::score()'],['../classTrainer.html#acf184a040a7ded72f4bf9ab32efa36e8',1,'Trainer::score()']]],
   ['search_1',['search',['../classSolver.html#a925659b814825edab69db0641cad98c1',1,'Solver::search()'],['../classTrainMC.html#a3b32bfe59187ae6cc4d41e5c1945a332',1,'TrainMC::search()']]],
-  ['searchroot_2',['searchroot',['../classSelfPlayer.html#a1a711fd7d9da651cb6036fdb4bcdcbc8',1,'SelfPlayer::searchRoot()'],['../classTrainer.html#a9c26b6ecf73700aaaaf18f05755363d8',1,'Trainer::searchRoot()']]],
+  ['searchroot_2',['searchRoot',['../classSelfPlayer.html#a1a711fd7d9da651cb6036fdb4bcdcbc8',1,'SelfPlayer::searchRoot()'],['../classTrainer.html#a9c26b6ecf73700aaaaf18f05755363d8',1,'Trainer::searchRoot()']]],
   ['selectionflags_3',['selectionFlags',['../classNode.html#a8da8c09c040a344ae2c4623d7299066d',1,'Node']]],
   ['set_5fall_5fvisited_4',['set_all_visited',['../classNode.html#aea85fe8b2132cece691d483b522f84f8',1,'Node']]],
   ['set_5fboard_5',['set_board',['../classGame.html#aae0471818c9ff556426bd85d0aff4dc5',1,'Game']]],

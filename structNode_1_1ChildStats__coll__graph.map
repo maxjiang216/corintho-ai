@@ -1,13 +1,13 @@
 <map id="Node::ChildStats" name="Node::ChildStats">
-<area shape="rect" id="Node000001" title="The children&#39;s selection statistics, in slot order." alt="" coords="108,288,239,313"/>
-<area shape="rect" id="Node000002" href="$classNode.html" title="A node in the Monte Carlo search tree." alt="" coords="57,191,113,216"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="108,225,164,286,161,289,104,228"/>
-<area shape="poly" id="edge3_Node000002_Node000002" title=" " alt="" coords="128,192,136,196,140,204,131,214,114,216,113,211,129,209,135,203,133,200,126,197"/>
-<area shape="rect" id="Node000003" href="$classGame.html" title="Represents a Corintho game state." alt="" coords="5,93,67,119"/>
-<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="49,131,61,156,80,189,76,192,56,159,44,133"/>
-<area shape="rect" id="Node000004" href="$structNode_1_1EdgeBlock.html" title="The edges plus the header of the child&#45;statistics block." alt="" coords="91,93,223,119"/>
-<area shape="poly" id="edge4_Node000002_Node000004" title=" " alt="" coords="142,131,96,192,92,189,138,128"/>
-<area shape="rect" id="Node000005" href="$structNode_1_1Edge.html" title="A legal move and its probability weight, packed in 16 bits." alt="" coords="161,5,257,31"/>
-<area shape="poly" id="edge6_Node000001_Node000005" title=" " alt="" coords="232,41,238,54,252,101,257,140,253,179,238,226,216,263,190,289,186,286,212,260,234,224,248,178,252,140,247,102,234,56,227,43"/>
-<area shape="poly" id="edge5_Node000004_Node000005" title=" " alt="" coords="197,44,167,94,162,91,193,41"/>
+<area shape="rect" id="Node000001" title="The children&#39;s selection statistics, in slot order." alt="" coords="103,349,232,377"/>
+<area shape="rect" id="Node000002" href="$classNode.html" title="A node in the Monte Carlo search tree." alt="" coords="48,228,103,255"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="96,265,160,348,155,350,93,270"/>
+<area shape="poly" id="edge3_Node000002_Node000002" title=" " alt="" coords="119,227,127,233,130,241,128,249,121,255,105,257,102,252,119,250,123,247,125,242,123,236,119,233"/>
+<area shape="rect" id="Node000003" href="$classGame.html" title="Represents a Corintho game state." alt="" coords="5,106,66,134"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="44,146,58,182,74,227,68,228,53,184,44,151"/>
+<area shape="rect" id="Node000004" href="$structNode_1_1EdgeBlock.html" title="The edges plus the header of the child&#45;statistics block." alt="" coords="90,106,221,134"/>
+<area shape="poly" id="edge4_Node000002_Node000004" title=" " alt="" coords="137,149,86,229,82,226,140,144"/>
+<area shape="rect" id="Node000005" href="$structNode_1_1Edge.html" title="A legal move and its probability weight, packed in 16 bits." alt="" coords="160,5,255,33"/>
+<area shape="poly" id="edge6_Node000001_Node000005" title=" " alt="" coords="233,42,242,55,249,63,261,61,275,57,288,58,293,75,288,111,270,176,235,277,225,299,211,320,183,351,180,347,207,316,220,297,230,275,265,174,283,110,288,75,284,62,276,62,262,66,248,68,237,59,233,48"/>
+<area shape="poly" id="edge5_Node000004_Node000005" title=" " alt="" coords="195,44,165,107,160,104,192,49"/>
 </map>

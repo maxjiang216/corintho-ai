@@ -8,11 +8,12 @@ var searchData=
   ['player_5',['Player',['../structPlayer.html',1,'']]],
   ['players_5f_6',['players_',['../classMatch.html#a8173559c7652d3f4375bc43c793187f4',1,'Match::players_'],['../classSelfPlayer.html#a2174b3ceb67c85f30e9ef3c5562a5c8c',1,'SelfPlayer::players_']]],
   ['playout_7',['playOut',['../classSolver.html#ab83a5ae75a482e5a117b25d531675a16',1,'Solver']]],
-  ['pool_8',['pool',['../structArena_1_1Pool.html',1,'Arena::Pool'],['../classArena.html#a09e6a5a832e72c767fcd07fd87802524',1,'Arena::pool()']]],
-  ['presentline_9',['PresentLine',['../structGame_1_1PresentLine.html',1,'Game']]],
-  ['printknownlines_10',['printKnownLines',['../classNode.html#aebb85c8f6cee429fdab3f03e6d86e95f',1,'Node']]],
-  ['printmainline_11',['printMainLine',['../classNode.html#a46f656335d2dc84e08a5deeff8fcfbf1',1,'Node']]],
-  ['promotebestedge_12',['promoteBestEdge',['../classNode.html#acfc16da5b60ca2c96388719b791158d0',1,'Node']]],
-  ['propagateterminal_13',['propagateTerminal',['../classTrainMC.html#ab030e7eca910efd95cc1e39eb3ed8903',1,'TrainMC']]],
-  ['proven_5fvalue_5f_14',['proven_value_',['../classSelfPlayer.html#a8b9277e426a307fd8b4ee83f936728cc',1,'SelfPlayer']]]
+  ['pool_8',['Pool',['../structArena_1_1Pool.html',1,'Arena']]],
+  ['pool_9',['pool',['../classArena.html#a09e6a5a832e72c767fcd07fd87802524',1,'Arena']]],
+  ['presentline_10',['PresentLine',['../structGame_1_1PresentLine.html',1,'Game']]],
+  ['printknownlines_11',['printKnownLines',['../classNode.html#aebb85c8f6cee429fdab3f03e6d86e95f',1,'Node']]],
+  ['printmainline_12',['printMainLine',['../classNode.html#a46f656335d2dc84e08a5deeff8fcfbf1',1,'Node']]],
+  ['promotebestedge_13',['promoteBestEdge',['../classNode.html#acfc16da5b60ca2c96388719b791158d0',1,'Node']]],
+  ['propagateterminal_14',['propagateTerminal',['../classTrainMC.html#ab030e7eca910efd95cc1e39eb3ed8903',1,'TrainMC']]],
+  ['proven_5fvalue_5f_15',['proven_value_',['../classSelfPlayer.html#a8b9277e426a307fd8b4ee83f936728cc',1,'SelfPlayer']]]
 ];

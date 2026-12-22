@@ -43,6 +43,7 @@ from torch import nn
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from features import symmetries  # noqa: E402
+from replay_split import validation_states  # noqa: E402
 
 S, M = 70, 96
 VALUE_WEIGHT, POLICY_WEIGHT = 1.0, 0.25
@@ -51,7 +52,7 @@ VALUE_WEIGHT, POLICY_WEIGHT = 1.0, 0.25
 class Data:
     """The dataset on the GPU, with symmetric views and input features."""
 
-    def __init__(self, paths, device, lines, legal_input):
+    def __init__(self, paths, device, lines, legal_input, val_fraction=0):
         # Several files (one per generation, arch/loop.py) are concatenated;
         # a row's source is then its file's index
         if isinstance(paths, str):
@@ -71,6 +72,23 @@ class Data:
                 ]
             )
             z["dirs"] = np.array(paths)
+        self.validation_rows = None
+        if val_fraction > 0:
+            if any("game_key" not in f for f in files):
+                raise ValueError(
+                    "Game-wise validation requires replay compacted with game keys"
+                )
+            games = np.concatenate([f["game_key"] for f in files])
+            val_games = games % 1000000 < round(val_fraction * 1000000)
+            val_states = validation_states(z["states"], symmetries()[0])
+            self.validation_rows = (
+                np.flatnonzero(val_games & val_states),
+                np.flatnonzero(~val_games & ~val_states),
+            )
+            if any(len(rows) == 0 for rows in self.validation_rows):
+                raise ValueError(
+                    "Empty replay split. Increase the number of complete games."
+                )
         t = lambda a: torch.from_numpy(np.ascontiguousarray(a)).to(device)
         self.states = t(z["states"])
         self.values = t(z["values"])
@@ -264,7 +282,7 @@ def main():
         "--val-fraction",
         type=float,
         default=0.0,
-        help="hold out this random fraction of all rows instead of the "
+        help="hold out this stable fraction of games instead of the "
         "last source",
     )
     ap.add_argument(
@@ -292,12 +310,13 @@ def main():
     torch.backends.cudnn.allow_tf32 = False
     dev = torch.device("cuda")
     t0 = time.perf_counter()
-    data = Data(a.data, dev, a.lines, a.legal_input)
+    if not 0 <= a.val_fraction < 1:
+        ap.error("--val-fraction must be in [0, 1)")
+    data = Data(a.data, dev, a.lines, a.legal_input, a.val_fraction)
     if a.val_fraction > 0:
-        g = torch.Generator(device=dev).manual_seed(a.seed + 1)
-        order = torch.randperm(data.values.numel(), device=dev, generator=g)
-        n_val = int(a.val_fraction * order.numel())
-        val_rows, train_rows = order[:n_val].sort()[0], order[n_val:]
+        val_rows, train_rows = (
+            torch.from_numpy(rows).to(dev) for rows in data.validation_rows
+        )
     else:
         val_source = a.val_source % len(data.dirs)
         val_rows = torch.nonzero(data.source == val_source).squeeze(1)

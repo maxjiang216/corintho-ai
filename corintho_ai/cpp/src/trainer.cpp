@@ -18,10 +18,10 @@
 Trainer::Trainer(int32_t num_games, const std::string &log_folder,
                  int32_t seed, int32_t max_searches, int32_t searches_per_eval,
                  float c_puct, float epsilon, int32_t num_logged,
-                 int32_t num_threads, bool testing)
+                 int32_t num_threads, bool testing, int32_t stream_index)
     : is_done_{std::vector<uint8_t>(num_games, 0)},
       max_searches_{max_searches}, searches_per_eval_{searches_per_eval},
-      num_threads_{num_threads}, generator_{gsl::narrow_cast<uint32_t>(seed)} {
+      num_threads_{num_threads}, generator_{static_cast<uint32_t>(seed)} {
   assert(num_games > 0);
   assert(num_logged >= 0);
   assert(num_logged <= num_games);
@@ -32,6 +32,11 @@ Trainer::Trainer(int32_t num_games, const std::string &log_folder,
   assert(epsilon >= 0.0);
   assert(epsilon <= 1.0);
   assert(num_threads > 0);
+  if (stream_index >= 0) {
+    std::seed_seq stream{static_cast<uint32_t>(seed),
+                         static_cast<uint32_t>(stream_index)};
+    generator_.seed(stream);
+  }
   initialize(num_games, log_folder, max_searches, searches_per_eval, c_puct,
              epsilon, num_logged, testing);
 }
@@ -67,6 +72,13 @@ int32_t Trainer::num_samples() const noexcept {
     num_samples += game.num_samples();
   }
   return num_samples;
+}
+
+float Trainer::firstPlayerScore() const noexcept {
+  float total = 0;
+  for (const auto &game : games_)
+    total += game.score();
+  return total / games_.size();
 }
 
 float Trainer::score() const noexcept {
@@ -137,13 +149,15 @@ void Trainer::writeRequests(float *game_states,
 }
 
 void Trainer::writeSamples(float *game_states, float *eval_samples,
-                           float *prob_samples) const noexcept {
+                           float *prob_samples,
+                           float *metadata) const noexcept {
   int32_t offset = 0;
   for (size_t i = 0; i < games_.size(); ++i) {
     games_[i].writeSamples(game_states +
                                offset * kGameStateSize * kNumSymmetries,
                            eval_samples + offset * kNumSymmetries,
-                           prob_samples + offset * kNumMoves * kNumSymmetries);
+                           prob_samples + offset * kNumMoves * kNumSymmetries,
+                           metadata ? metadata + 2 * offset : nullptr);
     offset += games_[i].num_samples();
   }
 }

@@ -22,7 +22,8 @@ class Trainer {
   Trainer(int32_t num_games, const std::string &log_folder, int32_t seed,
           int32_t max_searches = 1600, int32_t searches_per_eval = 16,
           float c_puct = 1.0, float epsilon = 0.25, int32_t num_logged = 10,
-          int32_t num_threads = 1, bool testing = false);
+          int32_t num_threads = 1, bool testing = false,
+          int32_t stream_index = -1);
   ~Trainer() = default;
 
   /// @brief Return the number of requests for evaluations
@@ -51,6 +52,7 @@ class Trainer {
   int32_t num_samples() const noexcept;
   /// @brief Average score of first player
   float score() const noexcept;
+  float firstPlayerScore() const noexcept;
   /// @brief Number of test games the new agent won outright
   /// @details Same parity handling as score(): even-indexed games count the
   /// first player's result and odd-indexed games the second player's, which is
@@ -78,7 +80,8 @@ class Trainer {
   void writeRequests(float *game_states, int32_t to_play = -1) const noexcept;
   /// @brief Write the training samples
   void writeSamples(float *game_states, float *eval_samples,
-                    float *prob_samples) const noexcept;
+                    float *prob_samples,
+                    float *metadata = nullptr) const noexcept;
   /// @brief Write a summary of the game outcomes to a file
   /// @param file The name of the file to write to
   /// @return The percentage score of the first player. This is used to

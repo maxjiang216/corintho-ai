@@ -150,6 +150,14 @@ cdef void play_games(Trainer *trainer, log_folder, params, best_model, new_model
     last_time = start_time
 
     while True:
+        pending = trainer.num_requests(to_play)
+        if pending:
+            trainer.writeRequests(&game_states[0,0], to_play)
+            pred_start = time.perf_counter()
+            get_predictions(best_model, new_model, game_states, evals, probs, pending, to_play)
+            predict_time += time.perf_counter() - pred_start
+            evals_done += 1
+
         play_start = time.perf_counter()
         res = trainer.doIteration(&evals[0], &probs[0,0], to_play)
         play_time += time.perf_counter() - play_start
@@ -172,12 +180,6 @@ cdef void play_games(Trainer *trainer, log_folder, params, best_model, new_model
                 print(f"evals done: {evals_done}")
                 raise Exception("No requests during training")
         
-        trainer.writeRequests(&game_states[0,0], to_play)
-        pred_start = time.perf_counter()
-        get_predictions(best_model, new_model, game_states, evals, probs, num_requests, to_play)
-        predict_time += time.perf_counter() - pred_start
-
-        evals_done += 1
 
         if time.perf_counter() - last_time > 60:
             time_taken = time.perf_counter() - start_time

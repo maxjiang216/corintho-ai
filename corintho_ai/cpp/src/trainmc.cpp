@@ -135,7 +135,8 @@ void TrainMC::getLegalMoves(int32_t legal_moves[kNumMoves]) const noexcept {
 }
 
 int32_t TrainMC::chooseMove(float game_state[kGameStateSize],
-                            float prob_sample[kNumMoves]) noexcept {
+                            float prob_sample[kNumMoves],
+                            int32_t *visit_count) noexcept {
   assert(!uninitialized());
   assert(searched_.size() == 0);
   if (!testing_) {  // Write samples if we are not testing
@@ -154,13 +155,29 @@ int32_t TrainMC::chooseMove(float game_state[kGameStateSize],
   if (root_->lost() || root_->drawn()) {
     return chooseMoveLostDrawn(prob_sample);
   }
-  // Opening move. Temperature is 1 and avoids choosing losing moves.
-  if (root_->depth() < kNumOpeningMoves && !testing_) {
-    return chooseMoveOpening(prob_sample);
+  // The sampling temperature affects the move played, independently of
+  // the policy target. Preserve all child visits on unresolved roots.
+  int32_t total = 0;
+  if (prob_sample != nullptr) {
+    for (const Node *child = root_->first_child(); child;
+         child = child->next_sibling()) {
+      total += child->visits();
+      prob_sample[child->child_id()] = static_cast<float>(child->visits());
+    }
   }
-  // Normal move. Chooses the move with the most searches and avoids choosing
-  // losing moves.
-  return chooseMoveNormal(prob_sample);
+  const int32_t choice = root_->depth() < kNumOpeningMoves && !testing_
+                             ? chooseMoveOpening()
+                             : chooseMoveNormal();
+  if (prob_sample != nullptr) {
+    if (total > 0)
+      for (int32_t i = 0; i < kNumMoves; ++i)
+        prob_sample[i] /= static_cast<float>(total);
+    else
+      prob_sample[choice] = 1.0F;
+  }
+  if (visit_count != nullptr)
+    *visit_count = total;
+  return choice;
 }
 
 bool TrainMC::budgetLeft() const noexcept {
@@ -251,10 +268,15 @@ void TrainMC::getFilteredProbs(float probs[kNumMoves],
   const int32_t num_edges = cur_->num_legal_moves();
   float sum = 0.0;
   for (int32_t i = 0; i < num_edges; ++i) {
-    filtered_probs[i] = probs[cur_->move_id(i)];
+    const float prior = probs[cur_->move_id(i)];
+    filtered_probs[i] = std::isfinite(prior) && prior > 0 ? prior : 0;
     sum += filtered_probs[i];
   }
   // Factoring this out saves division operations
+  if (!(sum > 0.0F) || !std::isfinite(sum)) {
+    std::fill_n(filtered_probs, num_edges, (1 - epsilon_) / num_edges);
+    return;
+  }
   float scalar = 1.0F / sum * (1 - epsilon_);
   for (int32_t i = 0; i < num_edges; ++i) {
     filtered_probs[i] *= scalar;
@@ -334,7 +356,11 @@ void TrainMC::receiveEval(float eval[], float probs[]) noexcept {
     generateDirichlet(dirichlet);
     // Set probabilities
     setProbs(filtered_probs, dirichlet);
-    // Propagate the evaluation up the tree
+    // A fresh root has no provisional value to remove.
+    if (cur_ == root_) {
+      cur_->set_evaluation(eval[i]);
+      continue;
+    }
     float cur_eval = eval[i];
     while (cur_->parent() != nullptr) {
       // Correct default +1 evaluation
@@ -352,7 +378,7 @@ void TrainMC::receiveEval(float eval[], float probs[]) noexcept {
 }
 
 int32_t TrainMC::chooseHighProbMove() const noexcept {
-  int32_t max_prob = 0;
+  float max_prob = 0.0F;
   int32_t choice = 0;
   for (int32_t i = 0; i < root_->num_legal_moves(); ++i) {
     if (root_->probability(i) > max_prob) {
@@ -416,7 +442,7 @@ int32_t TrainMC::chooseMoveLostDrawn(float prob_sample[kNumMoves]) noexcept {
   return choice;
 }
 
-int32_t TrainMC::chooseMoveOpening(float prob_sample[kNumMoves]) noexcept {
+int32_t TrainMC::chooseMoveOpening() noexcept {
   assert(root_->depth() < kNumOpeningMoves);
   assert(!testing_);
   assert(!root_->known());
@@ -433,23 +459,8 @@ int32_t TrainMC::chooseMoveOpening(float prob_sample[kNumMoves]) noexcept {
     }
     cur = cur->next_sibling();
   }
-  float denominator = 1.0F / static_cast<float>(visits);
-  cur = root_->first_child();
-  // Write the probability sample
-  if (prob_sample != nullptr) {
-    while (cur != nullptr) {
-      // Exclude losing moves
-      if (!cur->won()) {
-        prob_sample[cur->child_id()] =
-            static_cast<float>(cur->visits()) * denominator;
-      }
-      best_prev = cur;
-      cur = cur->next_sibling();
-    }
-  }
   // 1 search or all losing moves
   if (visits == 0) {
-    prob_sample[choice] = 1.0;
     // Reset tree (we likely won't use any of it anyways)
     Node *new_root =
         new Node(root_->game(), nullptr, nullptr, choice, root_->depth() + 1);
@@ -480,7 +491,7 @@ int32_t TrainMC::chooseMoveOpening(float prob_sample[kNumMoves]) noexcept {
   return choice;
 }
 
-int32_t TrainMC::chooseMoveNormal(float prob_sample[kNumMoves]) noexcept {
+int32_t TrainMC::chooseMoveNormal() noexcept {
   assert(!root_->known());
   int32_t max_visits = 0;
   float max_eval = 0.0;
@@ -495,7 +506,7 @@ int32_t TrainMC::chooseMoveNormal(float prob_sample[kNumMoves]) noexcept {
   // We never choose losing moves and treat draws as having evaluation 0.
   while (cur != nullptr) {
     if (!cur->won()) {
-      float eval = cur->evaluation();
+      float eval = -cur->evaluation();
       if (cur->result() == kResultDraw || cur->result() == kDeducedDraw) {
         eval = 0.0;
       }
@@ -510,8 +521,6 @@ int32_t TrainMC::chooseMoveNormal(float prob_sample[kNumMoves]) noexcept {
     prev = cur;
     cur = cur->next_sibling();
   }
-  if (prob_sample != nullptr)
-    prob_sample[choice] = 1.0;
   // 1 search or all losing moves
   if (max_visits == 0) {
     // Reset tree (we likely won't use any of it anyways)
@@ -770,9 +779,8 @@ void TrainMC::search() {
     cur_->set_evaluation(cur_eval);
     while (cur_->parent() != nullptr) {
       cur_ = cur_->parent();
-      // Correct default +1.0 evaluation
+      cur_eval = -cur_eval;
       cur_->increase_evaluation(cur_eval - 1.0F);
-      cur_eval *= -1.0F;
     }
   }
   // A new leaf near the end of the game: solve it exactly (entry 15)
@@ -832,8 +840,8 @@ bool TrainMC::solveLeaf() {
   cur_->set_evaluation(cur_eval);
   while (cur_->parent() != nullptr) {
     cur_ = cur_->parent();
+    cur_eval = -cur_eval;
     cur_->increase_evaluation(cur_eval - 1.0F);
-    cur_eval *= -1.0F;
   }
   return true;
 }

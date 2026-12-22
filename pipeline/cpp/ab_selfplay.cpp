@@ -32,12 +32,15 @@
 #include <map>
 #include <mutex>
 #include <random>
+#include <memory>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "alphabeta.h"
+#include "crafted_eval.h"
 #include "game.h"
 #include "move.h"
 #include "npy.h"
@@ -113,6 +116,19 @@ struct Position {
 int main(int argc, char **argv) {
   const Args a(argc, argv);
   const SmallNet net{a.str("small")};
+  // --crafted PATH --cls "...": cpp/crafted_eval.h at the leaves instead of
+  // the small network (worklog entry 34); --small is still read (unused)
+  std::unique_ptr<CraftedNet> crafted;
+  if (!a.str("crafted").empty()) {
+    std::vector<int8_t> cls;
+    std::istringstream in(a.str("cls"));
+    for (int c; in >> c;) cls.push_back(static_cast<int8_t>(c));
+    if (cls.size() != 34) {
+      std::fprintf(stderr, "--crafted needs --cls with 34 classes\n");
+      return 2;
+    }
+    crafted = std::make_unique<CraftedNet>(a.str("crafted"), cls);
+  }
   const std::string out_path = a.str("out");
   if (out_path.empty()) {
     std::fprintf(stderr, "--out is required\n");
@@ -144,6 +160,10 @@ int main(int argc, char **argv) {
 
   auto worker = [&]() {
     AlphaBeta search{net, 20};
+    if (crafted) {
+      const CraftedNet *e = crafted.get();
+      search.setLeafEval([e](const Game &g) { return e->score(g); });
+    }
     Solver solver{20};
     std::vector<Position> positions;
     std::vector<float> rows;
@@ -274,9 +294,18 @@ int main(int argc, char **argv) {
       }
     }
   };
+#ifdef AB_PROFILE
+  OrderStats order_total{};
+  auto worker_profiled = [&]() {
+    worker();
+    ab::addOrderStats(order_total);
+  };
+#else
+  auto &worker_profiled = worker;
+#endif
   std::vector<std::thread> pool;
   for (int32_t i = 0; i < threads; ++i)
-    pool.emplace_back(worker);
+    pool.emplace_back(worker_profiled);
   for (std::thread &t : pool)
     t.join();
   writer.close();
@@ -295,5 +324,12 @@ int main(int argc, char **argv) {
               static_cast<double>(nodes) / std::max(1e-9, search_seconds) /
                   1e3,
               since(t0));
+  std::printf("nodes %llu, %.0f per position\n",
+              static_cast<unsigned long long>(nodes),
+              static_cast<double>(nodes) /
+                  std::max<double>(1, static_cast<double>(writer.rows())));
+#ifdef AB_PROFILE
+  ab::printOrderStats(order_total, nodes);
+#endif
   return 0;
 }

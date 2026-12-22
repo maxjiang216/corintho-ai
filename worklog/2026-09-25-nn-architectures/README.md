@@ -37,6 +37,14 @@ on fixed data first (supervised), then confirm the best by matches.
 | 24 | [symmetry-tied and reserve-monotone small networks](2026-10-03-24-symmetric-and-monotone-small-networks.md) | Code for the next distillation sweep. `--tie`: weights tied across the 8 symmetries, exactly invariant, 3.3k free parameters instead of 26k, same dense network at inference. `--mono-m/--mono-m2`: board-only and reserve-aware units, value provably monotone in reserves. `export` writes `small_net.h`'s file. Tied layer 2 needs lr / 8 (it saturated for good in 1 of 6 seeds). `arch/nnue_sweep.sh` runs 3 seeds of each. Results: tying loses everywhere (P 28-35 outcome +2.7%): dropped, random orientation per sample kept. Monotone: +1.1% on outcomes at P 28-35, +0.1% at P 36+, +4% exact at P 23-27; larger reserve-aware shares do not help. `ab_match` vs MCTS: plain 0.490, mono 0.495 (equal): **monotone kept, free in play**. |
 | 25 | [alpha-beta self-play from a blank network](2026-10-04-25-alpha-beta-self-play.md) | `ab_selfplay` (fixed-depth AB, openings deduplicated up to symmetry, sampled first moves, exact solves at P <= 27, rows with search value, outcome and exact labels), `nnue_distill.py init/mix/--init`, `arch/ab_loop.sh`. Random network on 4 threads: 118 positions/s at depth 6 (sampling 2.6x of the cost, the solver nothing). Second player already ahead without sampling (64-1-104). |
 | 26 | [SAT superoptimized line detection, solver and engine speedups](2026-10-21-26-sat-superoptimized-line-detection.md) | z3 superoptimizer and proofs in `bench/superopt/` (minimal 5-instruction top-of-stack kernel; 12 equivalences over all 2^64 boards). Line detection in the nibble layout, one-`pext` key/reserves, fused `breakersOfLines`, branch-free `lineMakingMoves`, and a scarce-placement-last ordering rule found with oracle labels and tiny trees (`bench/ordering/`). Solver P <= 27: 4.51 -> 3.28 s, P <= 29: 23.70 -> 18.09 s, identical results. `ab_bench`: identical search 6.09 -> 5.62 s; `AB_SCARCE` -4 to -5% nodes. Tried and dropped: symmetry table, threat search, ETC, df-pn (`bench/dfpn.cpp`), killers, other orderings, probes. |
+| 27 | [alpha-beta engine speed](2026-10-16-27-alpha-beta-engine-speed.md) | **Self-play 2.5x faster at equal strength** (x0.406 at 18 threads; ~12.9 -> ~7.4 min per 800k-position generation, training now ~45%). Bit-identical: sparse layer 2 with 12 accumulators (dependency chain + mispredicted skip), hidden units permuted at export (`--perm-data`, zero groups 62 -> 77%), branch-free layer 3, leaves skip move generation. Equal strength in 600-game paired matches: killers (-32%), rules ordering with no scores (-12%), staged ordering (-15%). Ruled out: code layout, table size, evaluation cache. Training as a CUDA graph: 80k steps 165 -> 45 s (OneCycleLR's beta1 cycling needed a tensor beta1; fused AdamW cannot capture it). |
+| 28 | [the alpha-beta engine work on top of #172](2026-10-22-28-rebase-onto-172.md) | Branch `perf/on-main` from #172. #172's solver checked here: P <= 27 nodes 29.8M -> 24.7M, wall -24%, identical results. One real conflict, the engine ordering: rules + staging + killers kept (about 20% faster than #172's keys ordering with killers), #172's `lineMakingMoves` and scarce rule ported in (exact; neutral). `main` still has the 16-bit accumulator overflow. #172's `AB_SCARCE` adds 16-26% nodes to the keys ordering with trained networks when killers are off. |
+| 29 | [perf and magic-trace](2026-10-22-29-perf-and-magic-trace.md) | perf works after `perf_event_paranoid=1`. AB engine: IPC 3.27, network ~62% of cycles, branch mispredicts 16% of slots (data-dependent loop exits in layers 2-3). Solver: IPC 2.57, mispredicts 23% (child sort 19%, `MoveMask::test` 9%), 18.5% of cycles on the table probe. magic-trace (`bench/results/perf-2026-10-22/solver-p29.fxt`): 310 us, recursion garbled under LTO; getLegalMoves 24 ns, doMove 11 ns median. Seven untested ideas. |
+| 30 | [line-making children first](2026-10-22-30-line-making-children-first.md) | Entry 29's branch-free `MoveMask::test` was a wrong diagnosis (no change; the miss is the caller's line test). Building children from `legal & making`, then `legal & ~making`: exact (P <= 27 and P <= 29), cycles x0.88, instructions x0.90, branch misses x0.77. |
+| 31 | [prefetch at child build: not adopted](2026-10-22-31-prefetch-at-build-not-adopted.md) | Exact but +5 to +15% time. Premise wrong: L2-miss stalls are ~0.25% of solver cycles (the table is effectively in cache); entry 29's 18.5% on the probe line is not memory latency. |
+| 32 | [at most 48 legal moves](2026-10-22-32-max-legal-moves.md) | Proof (one direction per adjacent pair; occupied spaces allow <= 1 placement): legal <= 48 - 2|S| + e(S) <= 48, 48 only on the empty board. Solver arrays sized 48: exact, neutral. L1/register picture: 93 stores per node, ports-bound 37%; next ideas: quiet children as moves only, `SpaceInfo` in registers. Entry 31 corrected (prefetch hides latency; it is not absent). |
+| 33 | [quiet children as moves only: not adopted](2026-10-23-33-lazy-children-not-adopted.md) | Exact, but +2-6% cycles despite -7% stores. Cause: store-forward blocks 0.36M -> 8.5M (`key()` reads 6 reserve bytes right after `doMove`'s 1-byte store). Built one ahead: blocks gone, still +5% (instructions +1.4%, entry 30 already skips most quiet builds). |
+| 34 | [weight-level analysis of the AB network](2026-11-15-34-nnue-weight-analysis.md) | gen 44: 88% sparse L1, not symmetry-invariant (8-copy average −6% MSE); auto-interp finds units per capital diagonal and last-move square. Supervised: line-shape inputs −9% (= h512), tactical inputs −16 to −22% (root positions; leaf test and match pending). |
 
 ## The developer's ideas (2026-09-25), to work through
 
@@ -69,7 +77,34 @@ kept no samples.
 
 ## Where to resume
 
-- No run is going (loop-1 stopped at gen 15; night-1 paused after it4,
+- **2026-12-22, start here:** [MODELS.md](../../MODELS.md) has the current
+  best networks and the ordered next steps. The
+  [AlphaZero audit](../AZ-CORRECTNESS-AUDIT.md) found that MCTS test matches
+  used the wrong network's evaluations. **Do not rely on the AZ-vs-AZ match
+  results in entries 04-20** until they are replayed with the fixed driver.
+  The items below are older history.
+
+- **2026-10-22 (entry 28):** work continues on `perf/on-main`, cut from
+  #172 with entry 27's engine work and the CUDA-graph training step
+  carried over. Still on `backup/clever-babbage-2026-10-22` only: the
+  variety work (`--sym-moves`, `--book-delta`, analysis tools) and its
+  entry. Entry 29 profiled with perf and magic-trace; entry 30 took
+  the solver -12% cycles; entry 31: idea 2
+  (prefetch at build) slower, premise wrong. Entry 32: max 48 legal
+  moves proven, arrays sized. Entry 33: quiet children as moves only
+  not adopted (store-forward blocks; still +5% when built one ahead).
+  Next: `SpaceInfo` in registers, branch-free child sort.
+- **2026-10-30, fuzzing (`tests/fuzz/`):**
+  15-minute runs, 4 workers each, ASan + UBSan, both clean:
+  `fuzz-game-1` (rules, solver incl. capped solves / tableMove / playOut,
+  MCTS tree results) 670k inputs; `fuzz-ab-1` (alpha-beta: legal move,
+  sound forced results, true mate distances) only 1.6k inputs (AB under
+  ASan ~0.45 inputs/s/worker; run it without sanitizers). Worker logs in
+  `build/fuzz/logs-2026-10-30/` (libFuzzer `-jobs` writes `fuzz-N.log` to
+  the cwd: give each run its own). Next: training-sample properties
+  (`writeSamples`: symmetric copies, value labels), AB unsanitized, TSan,
+  Hypothesis on the Python side.
+- No training run is going (loop-1 stopped at gen 15; night-1 paused after it4,
   night-2 after it1; solve-27 and solve-0 stopped after gen 5; all
   resumable, all data kept).
 - Entries 19-20: solver playout (`SOLVE_P=27`) and exact relabelling
@@ -88,11 +123,8 @@ kept no samples.
 - Open (entry 15): the network gets no data at P <= 27 but still evaluates
   search leaves at P 18-27 (value-only solver-labelled samples, or measure
   its error there first); shortest-win / longest-loss lines if ever needed.
-- Paired training run going (`arch/paired_loop.sh`): solve-27 vs solve-0 from
-  night-2 it1, alternating generations to 20 each. Compare gen_N networks
-  with paired matches.
 - `--shared-tree 1` (entry 17) is built and checked but off; loop.sh does
   not pass it. Next: its own paired training run.
 - Parked: graph search (6% of rows, entry 17), evaluation cache, symmetry
   variance, solver SIMD, NNUE move ordering, proof-number search.
-- The symmetry fix `873988e` should reach `main` (small PR).
+- The symmetry fix `873988e` reached `main` with #169.

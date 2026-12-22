@@ -8,8 +8,8 @@
 // int8: layer 1 accumulates int32 (weights x 254, i.e. activations scaled
 // 127 with 3 fractional bits), clipped to [0, 127] as uint8. Layer 2 is
 // uint8 x int8 -> int32 with AVX-VNNI (vpdpbusd; AVX2 elsewhere, exact), the weights laid out
-// [H/4][32][4] so that 4 activations at a time update all 32 outputs and
-// groups of 4 zero activations are skipped. Layer 3 (32 -> 1) is float.
+// [H/4][32][4] so that 4 activations at a time update all 32 outputs.
+// Layer 3 (32 -> 1) is float.
 #ifndef PIPELINE_SMALL_NET_H
 #define PIPELINE_SMALL_NET_H
 
@@ -23,15 +23,32 @@
 #include <string>
 #include <vector>
 
+/// kNonzero[bits]: the positions of the set bits of an 8-bit mask, in order
+/// (the rest 0)
+struct SmallNetNonzeroTable {
+  alignas(16) uint16_t idx[256][8];
+  constexpr SmallNetNonzeroTable() : idx{} {
+    for (int32_t b = 0; b < 256; ++b) {
+      int32_t k = 0;
+      for (int32_t j = 0; j < 8; ++j)
+        if ((b >> j) & 1)
+          idx[b][k++] = static_cast<uint16_t>(j);
+    }
+  }
+};
+inline constexpr SmallNetNonzeroTable kSmallNetNonzero{};
+
 class SmallNet {
  public:
   static constexpr int32_t kMaxHidden = 2048;
-  /// Incremental accumulators are 16-bit: the layer-1 sums of every
-  /// position measured fit with room to spare (max 11896 of 32767), and
-  /// wrap-around in intermediate sums cancels, so the results are the same
-  /// integers as the 32-bit full evaluation, twice as many per instruction
-  /// (entry 23)
-  using Acc = int16_t;
+  /// Incremental accumulators are 32-bit, the same integers as the full
+  /// evaluation. They were 16-bit (entry 23: the distilled network's sums
+  /// reached 11896 of 32767, and wrap-around in intermediate sums cancels),
+  /// but the self-play networks' layer-1 sums grew past 16 bits: ab-1 gen
+  /// 44 reaches 33382 at the start position and 50703 in its data, 11.7% of
+  /// positions have a unit beyond 32767, and a wrapped sum turns a fully on
+  /// unit off or the reverse (entry 27)
+  using Acc = int32_t;
   explicit SmallNet(const std::string &path) {
     FILE *f = std::fopen(path.c_str(), "rb");
     if (f == nullptr || std::fread(&h_, 4, 1, f) != 1 || h_ % 64 != 0 ||
@@ -260,27 +277,67 @@ class SmallNet {
     return fromActivations(act_buf);
   }
 
-  /// Layers 2 and 3 from layer 1's clipped activations (uint8, 0-127)
+  /// Layers 2 and 3 from layer 1's clipped activations (uint8, 0-127).
+  /// Most groups of 4 activations are all zero (61% at search leaves), so
+  /// only the nonzero ones are multiplied: their indices come from a
+  /// compare and a table lookup, 8 groups at a time, with no branch on the
+  /// data (a branch per group mispredicted). Three sets of the 4
+  /// accumulators take the groups in turn, so three vpdpbusd chains are in
+  /// flight (one set waited on each instruction's latency). The integer
+  /// sums are the same in any order.
   float fromActivations(const uint8_t *act_buf) const {
-    __m256i sum[4] = {_mm256_setzero_si256(), _mm256_setzero_si256(),
-                      _mm256_setzero_si256(), _mm256_setzero_si256()};
+    const int32_t n = h_ / 4;
+    alignas(32) uint16_t nz[kMaxHidden / 4 + 8];
+    int32_t count = 0;
+    for (int32_t g = 0; g < n; g += 8) {
+      const __m256i v = _mm256_load_si256(
+          reinterpret_cast<const __m256i *>(act_buf + 4 * g));
+      const uint32_t bits =
+          ~static_cast<uint32_t>(_mm256_movemask_ps(_mm256_castsi256_ps(
+              _mm256_cmpeq_epi32(v, _mm256_setzero_si256())))) &
+          0xFF;
+      const __m128i idx = _mm_add_epi16(
+          _mm_load_si128(reinterpret_cast<const __m128i *>(kSmallNetNonzero.idx[bits])),
+          _mm_set1_epi16(static_cast<int16_t>(g)));
+      _mm_storeu_si128(reinterpret_cast<__m128i *>(nz + count), idx);
+      count += __builtin_popcount(bits);
+    }
+    constexpr int32_t kSets = 3;
+    __m256i sum[kSets][4];
+    for (int32_t s = 0; s < kSets; ++s)
+      for (int32_t r = 0; r < 4; ++r)
+        sum[s][r] = _mm256_setzero_si256();
     const uint32_t *groups = reinterpret_cast<const uint32_t *>(act_buf);
-    for (int32_t g = 0; g < h_ / 4; ++g) {
-      if (groups[g] == 0)
-        continue;  // four zero activations
+    int32_t i = 0;
+    for (; i + kSets <= count; i += kSets) {
+      for (int32_t s = 0; s < kSets; ++s) {
+        const int32_t g = nz[i + s];
+        const __m256i in = _mm256_set1_epi32(static_cast<int32_t>(groups[g]));
+        const __m256i *w =
+            reinterpret_cast<const __m256i *>(w2q_.data() + g * 128);
+        for (int32_t r = 0; r < 4; ++r)
+          sum[s][r] = dotAdd(sum[s][r], in, _mm256_loadu_si256(w + r));
+      }
+    }
+    for (; i < count; ++i) {
+      const int32_t g = nz[i];
       const __m256i in = _mm256_set1_epi32(static_cast<int32_t>(groups[g]));
       const __m256i *w =
           reinterpret_cast<const __m256i *>(w2q_.data() + g * 128);
       for (int32_t r = 0; r < 4; ++r)
-        sum[r] = dotAdd(sum[r], in, _mm256_loadu_si256(w + r));
+        sum[0][r] = dotAdd(sum[0][r], in, _mm256_loadu_si256(w + r));
     }
     alignas(32) int32_t out[32];
-    for (int32_t r = 0; r < 4; ++r)
-      _mm256_store_si256(reinterpret_cast<__m256i *>(out + 8 * r), sum[r]);
+    for (int32_t r = 0; r < 4; ++r) {
+      __m256i t = sum[0][r];
+      for (int32_t s = 1; s < kSets; ++s)
+        t = _mm256_add_epi32(t, sum[s][r]);
+      _mm256_store_si256(reinterpret_cast<__m256i *>(out + 8 * r), t);
+    }
     float h2[32];
     for (int32_t k = 0; k < 32; ++k)
       h2[k] = static_cast<float>(out[k]) + b2q_[k];
-    return output(h2, 1.0F / (127.0F * w2_scale_));
+    return output(h2, w2_inverse_);
   }
 
   /// sum + (four uint8 x int8 products added per int32 lane): vpdpbusd
@@ -298,11 +355,30 @@ class SmallNet {
 #endif
   }
 
-  /// Layer 3, before the tanh
+  /// Layer 3, before the tanh: b3 + sum of clamp(h2 x scale, 0, 1) x w3,
+  /// one fused multiply-add at a time in order. The clamps are vector
+  /// max/min with std::max/std::min's operand order (the same values, signs
+  /// of zero included); terms with a zero factor leave the sum unchanged, so
+  /// only the nonzero ones are added (a bit mask, no branch per term; the
+  /// compiler had branched on every clamp)
   float output(const float *h2, float scale) const {
+    alignas(32) float c[32];
+    uint32_t nonzero = 0;
+    const __m256 s = _mm256_set1_ps(scale), zero = _mm256_setzero_ps(),
+                 one = _mm256_set1_ps(1.0F);
+    for (int32_t r = 0; r < 4; ++r) {
+      __m256 x = _mm256_mul_ps(_mm256_loadu_ps(h2 + 8 * r), s);
+      x = _mm256_min_ps(one, _mm256_max_ps(zero, x));
+      _mm256_store_ps(c + 8 * r, x);
+      nonzero |= static_cast<uint32_t>(_mm256_movemask_ps(
+                     _mm256_cmp_ps(x, zero, _CMP_NEQ_UQ)))
+                 << (8 * r);
+    }
     float out = b3_;
-    for (int32_t k = 0; k < 32; ++k)
-      out += std::min(std::max(h2[k] * scale, 0.0F), 1.0F) * w3_[k];
+    for (; nonzero != 0; nonzero &= nonzero - 1) {
+      const int32_t k = __builtin_ctz(nonzero);
+      out = std::fma(c[k], w3_[k], out);
+    }
     return out;
   }
 
@@ -342,6 +418,7 @@ class SmallNet {
                   -127, 127));
     for (int32_t k = 0; k < 32; ++k)
       b2q_[k] = b2_[k] * 127.0F * w2_scale_;
+    w2_inverse_ = 1.0F / (127.0F * w2_scale_);
   }
 
   int32_t h_{0};
@@ -353,6 +430,7 @@ class SmallNet {
   std::vector<int8_t> w2q_;
   float b2q_[32]{};
   float w2_scale_{1};
+  float w2_inverse_{1};  // 1 / (127 x w2_scale_), layer 2's output scale
 };
 
 #endif

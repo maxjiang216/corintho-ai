@@ -61,12 +61,21 @@ PLAY=$PWD/build/corintho_play
 PY=$PWD/.venv/bin/python
 mkdir -p "$R"
 log() { echo "$(date '+%F %T') $*" | tee -a "$R/progress.log"; }
-[ -f "$R/config.txt" ] || {
-  for v in NAME GENS GAMES WINDOW EPOCHS LR WARMUP VAL_FRACTION THREADS LOGGED WIDTH DEPTH MATCH_EVERY MATCH SOLVE_P SOLVE_THREADS RELABEL_P MATCH_SOLVE_P INIT SEED SEED_DATA ANCHORS; do
-    echo "$v=${!v}"
-  done > "$R/config.txt"
-  echo "git $(git rev-parse --short HEAD)" >> "$R/config.txt"
+FORMAT=2
+config() {
+  for v in FORMAT NAME GAMES WINDOW EPOCHS LR WARMUP VAL_FRACTION THREADS LOGGED WIDTH DEPTH MATCH_EVERY MATCH SOLVE_P SOLVE_THREADS RELABEL_P MATCH_SOLVE_P INIT SEED SEED_DATA ANCHORS; do
+    printf '%s=%s\n' "$v" "${!v}"
+  done
 }
+if [ -f "$R/config.txt" ]; then
+  if ! diff -u <(sed -e '/^git /d' -e '/^GENS=/d' "$R/config.txt") <(config); then
+    log "Run configuration differs. Use the saved settings or a new NAME."
+    exit 1
+  fi
+else
+  { config; echo "git $(git rev-parse --short HEAD)"; } > "$R/config.tmp"
+  mv "$R/config.tmp" "$R/config.txt"
+fi
 [ -f "$R/summary.tsv" ] || printf 'gen\tselfplay_s\tpositions\ttrain_s\tval_value_mse\tval_policy_ce\tval_top1\tturns_per_game\tfirst_player_score\n' > "$R/summary.tsv"
 [ -f "$R/matches.tsv" ] || printf 'gen\topponent\twins\tdraws\tlosses\tdecisive_win_rate\n' > "$R/matches.tsv"
 
@@ -88,19 +97,40 @@ data_files() {
   return 0
 }
 
-match() {  # match NEW_GEN OPPONENT_NAME OPPONENT_MODEL
-  local M=$R/gen_$1/match_$2
-  [ -f "$M/test.json" ] && return 0
-  rm -rf "$M"
-  mkdir -p "$M"
-  "$PLAY" test --new "trt16:$R/gen_$1/model.onnx" --best "$3" --games "$MATCH" \
-    --threads "$THREADS" --seed $((7000 + $1)) --solve-p "$MATCH_SOLVE_P" \
-    --solve-threads "$SOLVE_THREADS" --out "$M" > "$M.log" 2>&1
-  local row
-  row=$($PY -c "
-import json; t = json.load(open('$M/test.json')); w, d, g = t['wins'], t['draws'], t['games']
-print('\t'.join(map(str, [$1, '$2', w, d, g - w - d, round(w / max(1, g - d), 4)])))")
-  echo "$row" >> "$R/matches.tsv"
+# Replace a generation or generation/opponent row on retry.
+record_row() {
+  local file=$1 gen=$2 opponent=$3 row=$4
+  awk -F '\t' -v gen="$gen" -v opponent="$opponent" \
+    'NR == 1 || $1 != gen || (opponent != "" && $2 != opponent)' "$file" > "$file.tmp"
+  printf '%s\n' "$row" >> "$file.tmp"
+  mv "$file.tmp" "$file"
+}
+
+match_row() {
+  "$PY" - "$1" "$2" "$3" "$MATCH" <<'PYCODE'
+import json, sys
+path, generation, opponent, expected = sys.argv[1:]
+with open(path) as f:
+    result = json.load(f)
+wins, draws, losses = (result[key] for key in ("wins", "draws", "losses"))
+games = result["games"]
+if min(wins, draws, losses) < 0 or wins + draws + losses != games or games != int(expected):
+    raise ValueError("Incomplete match")
+print("\t".join(map(str, [generation, opponent, wins, draws, losses,
+                            round(wins / max(1, games - draws), 4)])))
+PYCODE
+}
+
+match() {
+  local M=$R/gen_$1/match_$2 row
+  if ! row=$(match_row "$M/test.json" "$1" "$2" 2>/dev/null); then
+    mkdir -p "$M"
+    "$PLAY" test --new "trt16:$R/gen_$1/model.onnx" --best "$3" --games "$MATCH" \
+      --threads "$THREADS" --seed $((7000 + $1)) --solve-p "$MATCH_SOLVE_P" \
+      --solve-threads "$SOLVE_THREADS" --out "$M" > "$M.log" 2>&1
+    row=$(match_row "$M/test.json" "$1" "$2")
+  fi
+  record_row "$R/matches.tsv" "$1" "$2" "$row"
   log "gen $1: vs $2: $(echo "$row" | cut -f3-6 | tr '\t' ' ')"
 }
 
@@ -140,7 +170,7 @@ for g in $(seq 1 "$GENS"); do
     mv "$C/model.onnx.tmp" "$C/model.onnx"
   fi
   # summary row
-  $PY - "$C" "$g" <<'EOF' >> "$R/summary.tsv"
+  summary=$($PY - "$C" "$g" <<'EOF'
 import json, sys
 C, g = sys.argv[1], sys.argv[2]
 sp = json.load(open(f"{C}/samples/selfplay.json"))
@@ -151,7 +181,9 @@ print("\t".join([g, f"{sp['wall_seconds']:.0f}", str(r["train_positions"] + r["v
                  f"{f['top1']:.4f}", f"{sp['turns'] / sp['games']:.2f}",
                  f"{sp['first_player_score']:.4f}"]))
 EOF
-  log "gen $g: $(tail -1 "$R/summary.tsv" | cut -f2- | tr '\t' ' ')"
+)
+  record_row "$R/summary.tsv" "$g" "" "$summary"
+  log "gen $g: $summary"
   # 4. matches every MATCH_EVERY generations
   if [ $((g % MATCH_EVERY)) -eq 0 ]; then
     for entry in $ANCHORS; do

@@ -1,0 +1,73 @@
+diff --git a/corintho_ai/cpp/src/solver.cpp b/corintho_ai/cpp/src/solver.cpp
+index 428a66e..93f787a 100644
+--- a/corintho_ai/cpp/src/solver.cpp
++++ b/corintho_ai/cpp/src/solver.cpp
+@@ -408,7 +408,21 @@ int32_t Solver::search(const Game &game, const MoveMask &legal, bool lines,
+   }
+   // Forced inline: left to itself the inliner made this a call per child,
+   // which cost more than the line checks saved (entry 26)
+-  // makes_line: 1 yes, 0 no, -1 ask the child (a line stands)
++  // A child's table line, fetched ahead of its probe (entry 13: prefetching
++  // the first 0 / 2 / 4 / 8 / all children took 66.1 / 66.0 / 61.8 / 58.7 /
++  // 56.5 s at P <= 30). Issued once a win is ruled out (most nodes that
++  // build children win at once and probe none), and as early as that
++  // allows, so the first child, the most searched, gets lead time too
++  // (entry 31)
++  auto prefetchChild = [&](const Child &c) __attribute__((always_inline)) {
++    uint64_t child_board, child_rest;
++    c.game.key(child_board, child_rest);
++    _mm_prefetch(reinterpret_cast<const char *>(
++                     &table_[mix(child_board, child_rest) & mask_]),
++                 _MM_HINT_T0);
++  };
++  // makes_line: 1 yes, 0 no (quiet: no win possible, so fetch its table
++  // line now), -1 ask the child (a line stands)
+   auto addChild = [&](int32_t m, int32_t makes_line)
+       __attribute__((always_inline)) {
+     if (win || m == table_move)
+@@ -418,6 +432,8 @@ int32_t Solver::search(const Game &game, const MoveMask &legal, bool lines,
+     Child &c =
+         *new (&children[n]) Child{game, {}, m, kNumMoves + 1 + rank, false};
+     c.game.doMove(m);
++    if (makes_line == 0)
++      prefetchChild(c);
+     if (makes_line < 0 ? c.game.hasLine() : makes_line != 0) {
+       c.lines = c.game.getLegalMoves(c.legal);
+       c.replies = c.legal.count();
+@@ -433,6 +449,9 @@ int32_t Solver::search(const Game &game, const MoveMask &legal, bool lines,
+     forEachMove(
+         legal, [&](int32_t m)
+                    __attribute__((always_inline)) { addChild(m, -1); });
++    if (!win)
++      for (int32_t k = 0; k < n; ++k)
++        prefetchChild(children[k]);
+   } else {
+     // Line-making and quiet moves from their own masks: no branch per child
+     // on whether it makes a line, which mispredicted (~8% of the solver's
+@@ -445,6 +464,9 @@ int32_t Solver::search(const Game &game, const MoveMask &legal, bool lines,
+     forEachMove(
+         make, [&](int32_t m)
+                   __attribute__((always_inline)) { addChild(m, 1); });
++    if (!win)
++      for (int32_t k = 0; k < n; ++k)
++        prefetchChild(children[k]);
+     forEachMove(
+         quiet, [&](int32_t m)
+                    __attribute__((always_inline)) { addChild(m, 0); });
+@@ -477,16 +499,6 @@ int32_t Solver::search(const Game &game, const MoveMask &legal, bool lines,
+         order[j] = order[j - 1];
+       order[j] = x;
+     }
+-    // Every child's table line, fetched ahead of its probe (entry 13:
+-    // prefetching the first 0 / 2 / 4 / 8 / all children took 66.1 / 66.0 /
+-    // 61.8 / 58.7 / 56.5 s at P <= 30)
+-    for (int32_t k = 0; k < n; ++k) {
+-      uint64_t child_board, child_rest;
+-      children[order[k]].game.key(child_board, child_rest);
+-      _mm_prefetch(reinterpret_cast<const char *>(
+-                       &table_[mix(child_board, child_rest) & mask_]),
+-                   _MM_HINT_T0);
+-    }
+     for (int32_t k = 0; k < n; ++k) {
+       Child &c = children[order[k]];
+       if (c.replies > kNumMoves) {

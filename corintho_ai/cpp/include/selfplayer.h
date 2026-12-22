@@ -20,10 +20,11 @@
 /// game is complete.
 struct Sample {
   Sample(std::array<float, kGameStateSize> game_state,
-         std::array<float, kNumMoves> probabilities)
-      : game_state{game_state}, probabilities{probabilities} {}
+         std::array<float, kNumMoves> probabilities, int32_t visits = 0)
+      : game_state{game_state}, probabilities{probabilities}, visits{visits} {}
   std::array<float, kGameStateSize> game_state;
   std::array<float, kNumMoves> probabilities;
+  int32_t visits;
 };
 
 /// @brief A training match with 2 TrainMC players
@@ -69,7 +70,8 @@ class SelfPlayer {
   /// @details This includes the game state, game outcome, and final move
   /// probabilities
   void writeSamples(float *game_states, float *eval_samples,
-                    float *prob_samples) const noexcept;
+                    float *prob_samples,
+                    float *metadata = nullptr) const noexcept;
 
   /// @brief Move this game's network inputs to another buffer
   /// @details The caller copies any pending rows first. Used by Trainer to
@@ -177,6 +179,7 @@ class SelfPlayer {
   int32_t to_play_{0};
   /// @brief Training samples
   std::vector<Sample> samples_{};
+  int32_t exact_relabel_from_ = 0;
   /// @brief Game result for the first player
   Result result_{kResultNone};
   /// @brief Value target of the last sample (its player's result): 1 when

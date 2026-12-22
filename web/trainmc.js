@@ -147,6 +147,10 @@ export class TrainMC {
         if (edgeIndex === n) break;
       }
     }
+    if (!(sum > 0) || !Number.isFinite(sum)) {
+      filteredOut.fill((1 - this.epsilon) / n);
+      return;
+    }
     const scalar = (1.0 / sum) * (1 - this.epsilon);
     for (let j = 0; j < n; j++) {
       filteredOut[j] *= scalar;
@@ -201,6 +205,10 @@ export class TrainMC {
       this.generateDirichlet(dirichlet);
       this.setProbs(filteredProbs, dirichlet);
 
+      if (this.cur === this.root) {
+        this.cur.setEvaluation(eval_[i]);
+        continue;
+      }
       let curEval = eval_[i];
       while (this.cur.parent !== null) {
         this.cur.increaseEvaluation(curEval - 1.0);
@@ -361,8 +369,8 @@ export class TrainMC {
       this.cur.setEvaluation(curEval);
       while (this.cur.parent !== null) {
         this.cur = this.cur.parent;
-        this.cur.increaseEvaluation(curEval - 1.0);
         curEval *= -1.0;
+        this.cur.increaseEvaluation(curEval - 1.0);
       }
     } else {
       this.cur.setEvaluation(1.0);
@@ -422,7 +430,7 @@ export class TrainMC {
 
     while (cur !== null) {
       if (!cur.won()) {
-        let ev = cur.evaluation;
+        let ev = -cur.evaluation;
         if (cur.result === RESULT_DRAW || cur.result === DEDUCED_DRAW) {
           ev = 0.0;
         }

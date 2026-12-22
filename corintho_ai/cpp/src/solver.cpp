@@ -383,7 +383,7 @@ int32_t Solver::search(const Game &game, const MoveMask &legal, bool lines,
   // Uninitialized: default-constructing 96 Games (each set to the starting
   // position) was ~14% of the solver's instructions (entry 08)
   static_assert(std::is_trivially_copyable_v<Child>);
-  alignas(Child) unsigned char storage[sizeof(Child) * kNumMoves];
+  alignas(Child) unsigned char storage[sizeof(Child) * kMaxLegalMoves];
   Child *children = reinterpret_cast<Child *>(storage);
   int32_t n = 0;
   bool win = false;
@@ -408,27 +408,48 @@ int32_t Solver::search(const Game &game, const MoveMask &legal, bool lines,
   }
   // Forced inline: left to itself the inliner made this a call per child,
   // which cost more than the line checks saved (entry 26)
-  forEachMove(
-      legal, [&](int32_t m) __attribute__((always_inline)) {
-        if (win || m == table_move)
-          return;
-        const int32_t rank =
-            kQuietRank[m] +
-            (m >= 48 ? scarce_rank[(m - 48) >> 4] : 0);  // placement IDs
-        Child &c = *new (&children[n])
-                       Child{game, {}, m, kNumMoves + 1 + rank, false};
-        c.game.doMove(m);
-        if (lines ? c.game.hasLine() : making.test(m)) {
-          c.lines = c.game.getLegalMoves(c.legal);
-          c.replies = c.legal.count();
-          if (c.replies == 0) {
-            win = true;  // the opponent is stuck with a line on the board
-            win_move = m;
-            return;
-          }
-        }
-        ++n;
-      });
+  // makes_line: 1 yes, 0 no, -1 ask the child (a line stands)
+  auto addChild = [&](int32_t m, int32_t makes_line)
+      __attribute__((always_inline)) {
+    if (win || m == table_move)
+      return;
+    assert(n < kMaxLegalMoves);
+    const int32_t rank = kQuietRank[m] + (m >= 48 ? scarce_rank[(m - 48) >> 4]
+                                                  : 0);  // placement IDs
+    Child &c =
+        *new (&children[n]) Child{game, {}, m, kNumMoves + 1 + rank, false};
+    c.game.doMove(m);
+    if (makes_line < 0 ? c.game.hasLine() : makes_line != 0) {
+      c.lines = c.game.getLegalMoves(c.legal);
+      c.replies = c.legal.count();
+      if (c.replies == 0) {
+        win = true;  // the opponent is stuck with a line on the board
+        win_move = m;
+        return;
+      }
+    }
+    ++n;
+  };
+  if (lines) {
+    forEachMove(
+        legal, [&](int32_t m)
+                   __attribute__((always_inline)) { addChild(m, -1); });
+  } else {
+    // Line-making and quiet moves from their own masks: no branch per child
+    // on whether it makes a line, which mispredicted (~8% of the solver's
+    // misses, entry 30). The sort below gives the same order: within each
+    // set the children stay in move order, and every line-making child's
+    // replies (<= kNumMoves) rank before every quiet child's (> kNumMoves).
+    // The first winning move found is the same: quiet moves cannot win.
+    const MoveMask make{legal.lo & making.lo, legal.hi & making.hi};
+    const MoveMask quiet{legal.lo & ~making.lo, legal.hi & ~making.hi};
+    forEachMove(
+        make, [&](int32_t m)
+                  __attribute__((always_inline)) { addChild(m, 1); });
+    forEachMove(
+        quiet, [&](int32_t m)
+                   __attribute__((always_inline)) { addChild(m, 0); });
+  }
   if (win) {
     best = 1;
     best_move = win_move;
@@ -449,7 +470,7 @@ int32_t Solver::search(const Game &game, const MoveMask &legal, bool lines,
       return a.replies > kNumMoves && history[a.move] > history[b.move];
 #endif
     };
-    int32_t order[kNumMoves];
+    int32_t order[kMaxLegalMoves];
     for (int32_t i = 0; i < n; ++i) {
       const int32_t x = i;
       int32_t j = i;

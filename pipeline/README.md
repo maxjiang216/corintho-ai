@@ -1,7 +1,7 @@
 # GPU training pipeline
 
 Self-play training on one machine with an NVIDIA GPU, replacing the Cython +
-Keras pipeline in `corintho_ai/python/` (which is untouched and still builds).
+Keras pipeline in `corintho_ai/python/` (which remains available).
 The design and the measurements behind it are in the worklog:
 `worklog/2026-09-20-performance-and-plateau-investigation/`, entries 21
 (design) and 29 (this implementation).
@@ -18,7 +18,24 @@ C++ release into `third_party/` (sha256-checked), builds
 `build/corintho_play`, and converts the starting model `models/gen_93.npz`
 into `.pt`, `.onnx` and `.mlp`.
 
-## Running
+## Residual AlphaZero loop
+
+From this directory, start a fresh run with a residual checkpoint.
+
+    NAME=az-verified INIT=runs/night-2/it1/net.pt bash arch/loop.sh
+
+The loop validates its settings on resume. Use a new name for pre-audit runs.
+Compact replay now records game keys, policy visit totals and exact-value
+provenance. The loop partitions both games and symmetry-equivalent states for
+validation. For a warm start from an old checkpoint, earlier training may
+already have included positions in the new validation split.
+
+New residual exports output FP16 logits. The engine applies FP32 softmax over
+the legal moves. It also accepts historical probability exports. Historical
+datasets retain whatever targets were originally stored. See the
+[AlphaZero audit](../worklog/AZ-CORRECTNESS-AUDIT.md) for affected runs.
+
+## Legacy generation loop
 
     .venv/bin/python run.py --name overnight --generations 60
 
@@ -56,7 +73,7 @@ which with TensorRT cuts self-play ~22% against CUDA with fp32 I/O
 (`worklog/2026-09-25-nn-architectures/`). TensorRT's fp32 allows TF32; a
 same-network match against the CUDA provider was even (2330W 153D 2317L).
 The driver takes `trt:` / `trt16:` before a `.onnx` path; TensorRT engines
-are built on first use (~3 s) and cached in `trt_cache/` beside the model.
+are built on first use (~3 s) and cached by model contents in `trt_cache/` beside the model.
 
 ## Pieces
 
@@ -91,9 +108,7 @@ are built on first use (~3 s) and cached in `trt_cache/` beside the model.
 
 ## Checks
 
-- `corintho_play train --model X.mlp --games 300 --in-flight 300 --seed S --digest`
-  reproduces `bench/selfplay_nn`'s sample digests (the CPU backend, one
-  chunk).
+- Compare sample digests using the same driver version, model, seed and chunk configuration.
 - `--check Y.mlp` evaluates every batch on a second backend and reports the
   largest differences.
 - `fit.py --no-graph` trains without the CUDA graph. The weights are

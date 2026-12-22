@@ -42,6 +42,16 @@ const float kNegInf = -std::numeric_limits<float>::infinity();
 const int32_t kGameStateSize = 70;
 // Number of possible legal moves
 const int32_t kNumMoves = 96;
+/// @brief The most moves legal at once: 48, on the empty board only
+/// @details An empty space allows 3 placements, an occupied one at most 1 (a
+/// lone base takes a column, a column top a capital, a capital top nothing).
+/// A stack move needs both spaces occupied, and of each adjacent pair at most
+/// one direction is legal (the moving stack's bottom must sit one level above
+/// the destination's top). With S the occupied spaces and e(S) the adjacent
+/// pairs among them: legal <= 3(16 - |S|) + |S| + e(S) = 48 - 2|S| + e(S),
+/// and e(S) < 2|S| for nonempty S on a 4x4 grid (worklog nn-architectures,
+/// entry 32)
+const int32_t kMaxLegalMoves = 48;
 // Number of spaces on the board
 const int32_t kBoardSize = 16;
 // Number of board symmetries (rotations and reflections)

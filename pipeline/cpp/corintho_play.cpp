@@ -342,7 +342,6 @@ int runTrain(const Args &a) {
     cache_seconds += since(t0);
     return {network_seconds, cache_seconds};
   };
-  SerialWorker worker;
 
   auto backend = makeBackend(model, threads);
   std::unique_ptr<Backend> check;
@@ -359,6 +358,7 @@ int runTrain(const Args &a) {
   NpyWriter states_out{out + "/states.npy", kGameStateSize};
   NpyWriter values_out{out + "/values.npy", 1};
   NpyWriter policies_out{out + "/policies.npy", kNumMoves};
+  NpyWriter metadata_out{out + "/targets.npy", 2};
 
   double engine_s = 0, eval_s = 0, wait_s = 0, write_s = 0, cache_s = 0;
   uint64_t rows_evaluated = 0, calls = 0;
@@ -366,14 +366,14 @@ int runTrain(const Args &a) {
   double score_sum = 0;
   Fnv digest;
   const auto wall_start = Clock::now();
-  std::vector<float> st, vs, ps;
+  std::vector<float> st, vs, ps, metadata;
   int32_t chunks_started = 0, chunks_done = 0, games_started = 0;
   FILE *dup_file = nullptr;
   if (const char *dup = std::getenv("CORINTHO_DUP_DUMP"))
     dup_file = std::fopen(dup, "wb");
   std::vector<DupRecord> dup_buf;
 
-  // Chunk c gets seed + c, and chunks are numbered in the order they start,
+  // Chunk c gets a separate stream within the run seed, and chunks are numbered in the order they start,
   // so a run is deterministic for a given --groups and --in-flight
   auto startChunk = [&](Group &g) {
     if (games_started >= games) {
@@ -384,8 +384,8 @@ int runTrain(const Args &a) {
     g.chunk = chunks_started;
     // Only the first chunk logs games
     g.trainer = std::make_unique<Trainer>(
-        g.games, out, seed + chunks_started, searches, spe, c_puct, epsilon,
-        chunks_started == 0 ? logged : 0, threads, false);
+        g.games, out, seed, searches, spe, c_puct, epsilon,
+        chunks_started == 0 ? logged : 0, threads, false, chunks_started);
     g.trainer->set_stagger_iterations(stagger);
     if (solve_p > 0)
       g.trainer->setSolver(solver_pool.get(), solve_p);
@@ -405,6 +405,9 @@ int runTrain(const Args &a) {
     Trainer &trainer = *g.trainer;
     const auto t_solves = Clock::now();
     solve_unknown += trainer.finalizeSolves();
+    if (solve_unknown)
+      throw std::runtime_error("Unresolved self-play games after solver retry: " +
+                               std::to_string(solve_unknown));
     solve_wait_s += since(t_solves);
     adjudicated += trainer.numAdjudicated();
     trainer.relabelCounts(relabelled, relabel_changed);
@@ -413,11 +416,13 @@ int runTrain(const Args &a) {
     st.resize(sample_rows * kGameStateSize);
     vs.resize(sample_rows);
     ps.resize(sample_rows * kNumMoves);
-    trainer.writeSamples(st.data(), vs.data(), ps.data());
+    metadata.resize(static_cast<size_t>(turns) * 2);
+    trainer.writeSamples(st.data(), vs.data(), ps.data(), metadata.data());
+    metadata_out.append(metadata.data(), turns);
     states_out.append(st.data(), static_cast<int64_t>(sample_rows));
     values_out.append(vs.data(), static_cast<int64_t>(sample_rows));
     policies_out.append(ps.data(), static_cast<int64_t>(sample_rows));
-    const float score = trainer.score();
+    const float score = trainer.firstPlayerScore();
     if (a.digest) {
       // Same fields and order as selfplay_nn's SAMPLE_DIGEST, chunk by chunk
       // in finishing order, so a one-chunk run reproduces its digest exactly
@@ -439,6 +444,7 @@ int runTrain(const Args &a) {
   };
 
   std::vector<Group> groups(static_cast<size_t>(num_groups));
+  SerialWorker worker;
   for (size_t i = 0; i < groups.size(); ++i) {
     groups[i].backend = i == 0 ? std::move(backend) : makeBackend(model, threads);
     startChunk(groups[i]);
@@ -575,12 +581,13 @@ int runTrain(const Args &a) {
   states_out.close();
   values_out.close();
   policies_out.close();
+  metadata_out.close();
   const double wall = since(wall_start);
 
   uint64_t node_attempts = 0, node_solved = 0;
   double node_seconds = 0;
   TrainMC::nodeSolveStats(node_attempts, node_solved, node_seconds);
-  std::ofstream js{out + "/selfplay.json"};
+  std::ofstream js{out + "/selfplay.json.tmp"};
   js << "{\n"
      << "  \"backend\": \"" << backend_name << "\",\n"
      << "  \"games\": " << games << ",\n"
@@ -627,6 +634,10 @@ int runTrain(const Args &a) {
      << (solver_pool ? solver_pool->max_seconds() : 0.0) << ",\n"
      << "  \"wall_seconds\": " << wall << "\n"
      << "}\n";
+  js.close();
+  if (!js || std::rename((out + "/selfplay.json.tmp").c_str(),
+                          (out + "/selfplay.json").c_str()) != 0)
+    throw std::runtime_error("Cannot publish self-play summary");
   std::printf("#METRIC engine_seconds %.4f\n", engine_s);
   std::printf("#METRIC eval_seconds %.4f\n", eval_s);
   std::printf("#METRIC eval_wait_seconds %.4f\n", wait_s);
@@ -699,29 +710,31 @@ int runTest(const Args &a) {
   uint64_t rows_evaluated = 0, calls = 0;
   const auto wall_start = Clock::now();
   int32_t to_play = 0;
-  // The same loop as main.pyx play_games in testing mode
   while (true) {
     auto t = Clock::now();
+    const int32_t rows = trainer.num_requests(to_play);
+    if (rows > 0) {
+      trainer.writeRequests(states.data(), to_play);
+      (to_play == 0 ? new_model : best_model)
+          ->evaluate(states.data(), rows, values.data(), probs.data());
+      eval_s += since(t);
+      rows_evaluated += static_cast<uint64_t>(rows);
+      ++calls;
+    }
+    t = Clock::now();
     const bool finished =
         trainer.doIteration(values.data(), probs.data(), to_play);
     engine_s += since(t);
     if (finished)
       break;
-    const int32_t rows = trainer.num_requests(to_play);
-    if (rows == 0) {
+    if (trainer.num_requests(to_play) == 0)
       to_play = 1 - to_play;
-      continue;
-    }
-    trainer.writeRequests(states.data(), to_play);
-    t = Clock::now();
-    (to_play == 0 ? new_model : best_model)
-        ->evaluate(states.data(), rows, values.data(), probs.data());
-    eval_s += since(t);
-    rows_evaluated += static_cast<uint64_t>(rows);
-    ++calls;
   }
   const double wall = since(wall_start);
-  trainer.finalizeSolves();  // exact results of games ended by solution
+  const int32_t unknown = trainer.finalizeSolves();
+  if (unknown)
+    throw std::runtime_error("Unresolved match games after solver retry: " +
+                             std::to_string(unknown));
   trainer.writeScores(out + "/score_verbose.txt");
   // The new agent's score in every game, in game order: the same seed plays
   // the same games, so two matches can be compared game by game
@@ -732,7 +745,7 @@ int runTest(const Args &a) {
   }
   const int32_t wins = trainer.numWins();
   const int32_t draws = trainer.numDraws();
-  std::ofstream js{out + "/test.json"};
+  std::ofstream js{out + "/test.json.tmp"};
   js << "{\n"
      << "  \"new\": \"" << new_model->describe() << "\",\n"
      << "  \"best\": \"" << best_model->describe() << "\",\n"
@@ -752,6 +765,10 @@ int runTest(const Args &a) {
      << "  \"adjudicated_games\": " << trainer.numAdjudicated() << ",\n"
      << "  \"wall_seconds\": " << wall << "\n"
      << "}\n";
+  js.close();
+  if (!js || std::rename((out + "/test.json.tmp").c_str(),
+                          (out + "/test.json").c_str()) != 0)
+    throw std::runtime_error("Cannot publish match summary");
   std::printf("#METRIC wins %d\n#METRIC draws %d\n#METRIC games %d\n", wins,
               draws, trainer.numGames());
   std::printf("#METRIC engine_seconds %.4f\n#METRIC eval_seconds %.4f\n"

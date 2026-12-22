@@ -86,7 +86,8 @@ for g in $(seq 1 "$GENS"); do
       --seed "$g" --report-seconds "${REPORT:-30}" > "$G/train.txt" \
       2> >(sed "s/^/  gen $g train: /" >> "$RUN/progress.log")
     rm "$G/targets.npz"
-    $PY $D export "$G/net.pt" "$G/net.bin"
+    # Hidden units grouped by this generation's positions (bit-identical)
+    $PY $D export "$G/net.pt" "$G/net.bin" --perm-data "$G/data.npy"
     if [ "$KEEP_DATA" = 0 ] && [ $((g - WINDOW + 1)) -gt 1 ]; then
       rm -f "$RUN/gen_$((g - WINDOW))/data.npy"
     fi

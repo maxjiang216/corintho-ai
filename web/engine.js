@@ -2,7 +2,6 @@
  * Corintho rules engine (ported from corintho-ai Game::getLegalMoves / doMove).
  * Used for random CPU moves and legal-move lists without the server.
  */
-import { LINE_BREAKERS } from "./line_breakers.js";
 
 /** @see corintho-ai util.h */
 export const K_GAME_STATE_SIZE = 70;
@@ -13,26 +12,23 @@ const kColumn = 1;
 const kCapital = 2;
 const kFrozen = 3;
 
-const RL = 0;
-const RR = 1;
-const RB = 2;
-const CU = 3;
-const CD = 4;
-const CB = 5;
-const D0U = 0;
-const D0D = 1;
-const D0B = 2;
-const D1U = 3;
-const D1D = 4;
-const D1B = 5;
-const S0 = 6;
-const S1 = 7;
-const S2 = 8;
-const S3 = 9;
+const longLines = [];
+for (let i = 0; i < 4; i++) {
+  longLines.push(Array.from({ length: 4 }, (_, j) => 4 * i + j));
+  longLines.push(Array.from({ length: 4 }, (_, j) => 4 * j + i));
+}
+longLines.push([0, 5, 10, 15], [3, 6, 9, 12]);
+const lineShapes = [
+  ...longLines.map(cells => ({ cells })),
+  ...[[1, 6, 11], [4, 9, 14], [2, 5, 8], [7, 10, 13]].map(cells => ({ cells })),
+  ...longLines.flatMap(full => [
+    { cells: full.slice(0, 3), full },
+    { cells: full.slice(1), full },
+  ]),
+];
 
-function sp(coord1, coord2, flip = false) {
-  if (flip) return { row: coord2, col: coord1 };
-  return { row: coord1, col: coord2 };
+function cellIndex(space) {
+  return 4 * space.row + space.col;
 }
 
 export class CorinthoGame {
@@ -139,125 +135,30 @@ export class CorinthoGame {
     return move.place ? this.canPlace(move) : this.canMove(move);
   }
 
-  applyLine(line, legal) {
-    const mask = LINE_BREAKERS[line];
-    for (let i = 0; i < 96; i++) {
-      if (legal[i] && mask[95 - i] !== "1") legal[i] = false;
-    }
-  }
-
-  applyRowColLines(legal, isCol) {
-    for (let i = 0; i < 4; i++) {
-      const top0 = this.top(sp(i, 0, isCol));
-      const top1 = this.top(sp(i, 1, isCol));
-      const top2 = this.top(sp(i, 2, isCol));
-      const top3 = this.top(sp(i, 3, isCol));
-      if (top1 === -1 || top2 === -1) continue;
-      if (top0 === top1 && top1 === top2 && top2 === top3) {
-        this.applyLine((isCol ? CB : RB) * 12 + i * 3 + top0, legal);
-        return true;
-      }
-      for (const extendCoord of [3, 0]) {
-        if (
-          top1 === top2 &&
-          ((extendCoord === 3 && top0 === top1) ||
-            (extendCoord === 0 && top2 === top3))
-        ) {
-          if (isCol && extendCoord === 0) {
-            this.applyLine(CD * 12 + i * 3 + top1, legal);
-          } else if (isCol && extendCoord === 3) {
-            this.applyLine(CU * 12 + i * 3 + top1, legal);
-          } else if (extendCoord === 0) {
-            this.applyLine(RR * 12 + i * 3 + top1, legal);
-          } else {
-            this.applyLine(RL * 12 + i * 3 + top1, legal);
-          }
-          if (top1 === 2) {
-            if (!this.boardAt(sp(0, extendCoord, isCol), kCapital)) {
-              legal[encodeMove(sp(0, extendCoord, isCol), sp(1, extendCoord, isCol))] = false;
-            }
-            if (!this.boardAt(sp(1, extendCoord, isCol), kCapital)) {
-              legal[encodeMove(sp(1, extendCoord, isCol), sp(0, extendCoord, isCol))] = false;
-              legal[encodeMove(sp(1, extendCoord, isCol), sp(2, extendCoord, isCol))] = false;
-            }
-            if (!this.boardAt(sp(2, extendCoord, isCol), kCapital)) {
-              legal[encodeMove(sp(2, extendCoord, isCol), sp(1, extendCoord, isCol))] = false;
-              legal[encodeMove(sp(2, extendCoord, isCol), sp(3, extendCoord, isCol))] = false;
-            }
-            if (!this.boardAt(sp(3, extendCoord, isCol), kCapital)) {
-              legal[encodeMove(sp(3, extendCoord, isCol), sp(2, extendCoord, isCol))] = false;
-            }
-          }
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  applyLongDiagLines(legal) {
-    for (const flip of [false, true]) {
-      const top0 = this.top(sp(0, flip ? 3 : 0));
-      const top1 = this.top(sp(1, flip ? 2 : 1));
-      const top2 = this.top(sp(2, flip ? 1 : 2));
-      const top3 = this.top(sp(3, flip ? 0 : 3));
-      if (top1 === -1 || top2 === -1) continue;
-      if (top0 === top1 && top1 === top2 && top2 === top3) {
-        this.applyLine(72 + (flip ? D1B : D0B) * 3 + top1, legal);
-        return true;
-      }
-      if (top0 === top1 && top1 === top2) {
-        this.applyLine(72 + (flip ? D1U : D0U) * 3 + top1, legal);
-        return true;
-      }
-      if (top1 === top2 && top2 === top3) {
-        this.applyLine(72 + (flip ? D1D : D0D) * 3 + top1, legal);
-        return true;
-      }
-    }
-    return false;
-  }
-
-  applyShortDiagLines(legal) {
-    let top1 = this.top(sp(1, 1));
-    if (top1 !== -1 && top1 === this.top(sp(0, 2)) && top1 === this.top(sp(2, 0))) {
-      this.applyLine(72 + S0 * 3 + top1, legal);
-      return true;
-    }
-    top1 = this.top(sp(1, 2));
-    if (top1 !== -1 && top1 === this.top(sp(0, 1)) && top1 === this.top(sp(2, 3))) {
-      this.applyLine(72 + S1 * 3 + top1, legal);
-      return true;
-    }
-    top1 = this.top(sp(2, 2));
-    if (top1 !== -1 && top1 === this.top(sp(1, 3)) && top1 === this.top(sp(3, 1))) {
-      this.applyLine(72 + S2 * 3 + top1, legal);
-      return true;
-    }
-    top1 = this.top(sp(2, 1));
-    if (top1 !== -1 && top1 === this.top(sp(1, 0)) && top1 === this.top(sp(3, 2))) {
-      this.applyLine(72 + S3 * 3 + top1, legal);
-      return true;
-    }
-    return false;
-  }
-
-  applyLines(legal) {
-    let any = false;
-    any |= this.applyRowColLines(legal, false);
-    any |= this.applyRowColLines(legal, true);
-    any |= this.applyLongDiagLines(legal);
-    any |= this.applyShortDiagLines(legal);
-    return any;
-  }
-
   getLegalMoves() {
-    const legal = new Array(96).fill(true);
-    const isLines = this.applyLines(legal);
-    for (let i = 0; i < 96; i++) {
-      if (legal[i] && !this.isLegalMove(i)) legal[i] = false;
+    const tops = Array.from({ length: 16 }, (_, i) =>
+      this.top({ row: i >> 2, col: i & 3 })
+    );
+    const lines = lineShapes.filter(({ cells }) => {
+      const type = tops[cells[0]];
+      return type >= 0 && cells.every(cell => tops[cell] === type);
+    });
+    const legal = new Array(K_NUM_MOVES);
+    for (let id = 0; id < K_NUM_MOVES; id++) {
+      const move = decodeMove(id);
+      legal[id] = move.place ? this.canPlace(move) : this.canMove(move);
+      if (!legal[id] || !lines.length) continue;
+      const from = move.place ? -1 : cellIndex(move.spaceFrom);
+      const to = cellIndex(move.spaceTo);
+      const movedTop = move.place ? move.pieceType : tops[from];
+      const after = cell => cell === from ? -1 : cell === to ? movedTop : tops[cell];
+      legal[id] = lines.every(({ cells, full }) => {
+        const type = tops[cells[0]];
+        return !cells.every(cell => after(cell) === type) ||
+          (full && full.every(cell => after(cell) === type));
+      });
     }
-    return { legal, isLines };
+    return { legal, isLines: lines.length > 0 };
   }
 
   legalMoveIds() {
@@ -346,19 +247,6 @@ export function decodeMove(moveId) {
     spaceFrom: { row: Math.floor((moveId - 36) / 4) + 1, col: moveId % 4 },
     spaceTo: { row: Math.floor((moveId - 36) / 4), col: moveId % 4 },
   };
-}
-
-function encodeMove(spaceFrom, spaceTo) {
-  if (spaceFrom.col < spaceTo.col) {
-    return spaceFrom.row * 3 + spaceFrom.col;
-  }
-  if (spaceFrom.row < spaceTo.row) {
-    return 12 + spaceFrom.row * 4 + spaceFrom.col;
-  }
-  if (spaceFrom.col > spaceTo.col) {
-    return 24 + spaceFrom.row * 3 + (spaceFrom.col - 1);
-  }
-  return 36 + (spaceFrom.row - 1) * 4 + spaceFrom.col;
 }
 
 /** @returns {null | { 'pre-result': string }} */

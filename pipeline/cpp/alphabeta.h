@@ -5,6 +5,7 @@
 #define PIPELINE_ALPHABETA_H
 
 #include <algorithm>
+#include <functional>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -165,6 +166,15 @@ class AlphaBeta {
 
   static constexpr float kInf = 1e9F;
 
+  /// Replace the small network at the leaves by another evaluator (a search
+  /// score, below kMate in magnitude); unset by default. For comparing
+  /// evaluators at equal search (ab_duel, worklog entry 34).
+  void setLeafEval(std::function<float(const Game &)> f) {
+    leaf_eval_ = std::move(f);
+  }
+  /// Line threats at the leaves (AB_QUIESCE): 0 off, 1 wins, 2 search
+  void setQuiesce(int32_t mode) { quiesce_ = mode; }
+
  private:
   static constexpr float kMate = 2.0F;  // beyond any network value
 
@@ -214,6 +224,8 @@ class AlphaBeta {
   float leafValue(const Game &game, uint64_t board, uint64_t rest,
                   const SmallNet::Acc *from_acc, uint64_t from_board,
                   uint64_t from_rest) const {
+    if (leaf_eval_)
+      return leaf_eval_(game);
     if (!incremental_)
       return evaluate(net_, game);
     const float v =
@@ -224,6 +236,59 @@ class AlphaBeta {
       std::abort();
     }
     return v;
+  }
+
+  /// A leaf's value after line threats (AB_QUIESCE, worklog entry 34; off
+  /// by default). v: the network's value of this leaf, where no line
+  /// stands. 1: a line-making move that leaves the opponent no reply is a
+  /// win (the scan's rule, at the leaf). 2: as 1, and the side to move may
+  /// also make a line instead of standing pat: each line-making move is
+  /// searched (the opponent's breaks, by the line extension, then the
+  /// network), once per leaf (the children's leaves do not quiesce).
+  float quiesce(const Game &game, uint64_t board, uint64_t rest,
+                const SmallNet::Acc *from_acc, uint64_t from_board,
+                uint64_t from_rest, float alpha, float beta, int32_t ply,
+                float v) {
+    if (v >= beta)
+      return v;
+    MoveMask legal;
+    game.getLegalMovesNoLines(legal);
+    const MoveMask making = game.lineMakingMoves();
+    const uint64_t words[2] = {legal.lo & making.lo, legal.hi & making.hi};
+    if ((words[0] | words[1]) == 0)
+      return v;
+    if (quiesce_ == 1) {
+      for (int32_t w = 0; w < 2; ++w)
+        for (uint64_t bits = words[w]; bits != 0; bits &= bits - 1) {
+          Game child = game;
+          child.doMove(__builtin_ctzll(bits) + 64 * w);
+          MoveMask replies;
+          child.getLegalMoves(replies);
+          if (!replies.any())
+            return kMate - 0.01F * static_cast<float>(ply + 1);
+        }
+      return v;
+    }
+    alignas(32) SmallNet::Acc acc[2 * SmallNet::kMaxHidden];
+    if (incremental_ && !leaf_eval_)
+      net_.updateAccumulators(from_acc, from_board, from_rest, board, rest,
+                              acc);
+    float best = v;
+    alpha = std::max(alpha, v);
+    for (int32_t w = 0; w < 2; ++w)
+      for (uint64_t bits = words[w]; bits != 0; bits &= bits - 1) {
+        Game child = game;
+        child.doMove(__builtin_ctzll(bits) + 64 * w);
+        const float s =
+            -search(child, acc, board, rest, -1, -beta, -alpha, ply + 1);
+        if (aborted_)
+          return 0.0F;
+        best = std::max(best, s);
+        alpha = std::max(alpha, s);
+        if (alpha >= beta)
+          return best;
+      }
+    return best;
   }
 
   /// @param from_acc, from_board, from_rest the parent's two accumulator
@@ -254,6 +319,9 @@ class AlphaBeta {
 #ifdef AB_PROFILE
         ++g_prof[4];  // leaves evaluated
 #endif
+        if (quiesce_ != 0 && depth == 0)
+          return quiesce(game, board, rest, from_acc, from_board, from_rest,
+                         alpha, beta, ply, v);
         return v;
       }
     }
@@ -272,6 +340,12 @@ class AlphaBeta {
 #ifdef AB_PROFILE
       ++g_prof[4];  // leaves evaluated
 #endif
+      if (quiesce_ != 0 && depth == 0 && !lines) {
+        uint64_t board, rest;
+        game.key(board, rest);
+        return quiesce(game, board, rest, from_acc, from_board, from_rest,
+                       alpha, beta, ply, v);
+      }
       return v;
     }
     PROF_START(t_tt);
@@ -577,6 +651,7 @@ class AlphaBeta {
   }
 
   const SmallNet &net_;
+  std::function<float(const Game &)> leaf_eval_;
   bool incremental_{getenv("AB_INCREMENTAL") == nullptr ||
                     atoi(getenv("AB_INCREMENTAL")) != 0};
   bool check_incremental_{getenv("AB_CHECK_INCREMENTAL") != nullptr};
@@ -590,6 +665,8 @@ class AlphaBeta {
   bool lmr_{getenv("AB_LMR") == nullptr || atoi(getenv("AB_LMR")) != 0};
   bool line_extend_{getenv("AB_LINE_EXTEND") == nullptr ||
                     atoi(getenv("AB_LINE_EXTEND")) != 0};
+  /// Line threats at the leaves (quiesce): 0 off, 1 wins only, 2 search
+  int32_t quiesce_{getenv("AB_QUIESCE") ? atoi(getenv("AB_QUIESCE")) : 0};
   /// The solver's move ordering (AB_SOLVER_ORDER=0: table move and history)
   bool solver_order_{getenv("AB_SOLVER_ORDER") == nullptr ||
                      atoi(getenv("AB_SOLVER_ORDER")) != 0};

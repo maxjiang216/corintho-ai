@@ -60,7 +60,7 @@ $(BUILD)/ab_bench: $(BUILD)/ab_bench.o $(CORE:%=$(BUILD)/%.o)
 	$(CXX) $^ -fopenmp -flto -O3 -march=native -o $@
 # Alpha-beta self-play (worklog entry 25): CPU only, no ONNX Runtime; not
 # part of `all`
-$(BUILD)/ab_selfplay: $(BUILD)/ab_selfplay.o $(CORE:%=$(BUILD)/%.o)
+$(BUILD)/ab_selfplay: $(BUILD)/ab_selfplay.o $(BUILD)/crafted_features.o $(CORE:%=$(BUILD)/%.o)
 	$(CXX) $^ -fopenmp -flto -O3 -march=native -o $@
 
 # Leaf evaluation microbenchmark (nn-architectures worklog, entry 27); not
@@ -79,3 +79,12 @@ $(BUILD)/libcorintho_features.so: $(FEATURE_SRC) | $(BUILD)
 
 clean:
 	rm -rf $(BUILD)
+
+# The search's leaves, labelled (nn-architectures worklog, entry 34)
+$(BUILD)/ab_leaves: $(BUILD)/ab_leaves.o $(BUILD)/crafted_features.o $(CORE:%=$(BUILD)/%.o)
+	$(CXX) $^ -fopenmp -flto -O3 -march=native -o $@
+
+# Alpha-beta against alpha-beta with different leaf evaluators (nn-
+# architectures worklog, entry 34): CPU only; not part of `all`
+$(BUILD)/ab_duel: $(BUILD)/ab_duel.o $(BUILD)/crafted_features.o $(CORE:%=$(BUILD)/%.o)
+	$(CXX) $^ -fopenmp -flto -O3 -march=native -o $@
